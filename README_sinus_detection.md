@@ -8,7 +8,7 @@ Module path: `kopare/sinus_detection.py`
 
 ## Inputs
 
-- `image`: 3D MRI array, shape `(z, y, x)`
+- `image`: 3D MRI array, shape `(cols, rows, slices)`
 - `body_mask`: same shape, where `1` = inside body and `0` = external air
 - `manual_mask` (for testing): same shape, binary sinus/airway ground truth
 
