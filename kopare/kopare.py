@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 from typing import Any
 import numpy as np
+import datetime
 
 from kopare import kopare_utils
 from kopare.sinus_detection import segment_sinus_and_airways
@@ -26,11 +27,10 @@ PERMITTED_OUTPUT_FORMATS = [".mha", ".vti", ".nii", ".nii.gz"]
 PixelData = "PixelData"
 LabelMap = "LabelMap"
 
-def configure_logging(verbose: bool = False) -> None:
+def configure_logging() -> None:
     """Configure terminal logging."""
-    level = logging.DEBUG if verbose else logging.INFO
     logging.basicConfig(
-        level=level,
+        level=logging.INFO,
         format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
     )
 
@@ -51,8 +51,13 @@ class kopare_main:
         ##
         self.input_directory = input_directory
         self.output_dir = output_dir
+        if isinstance(input_directory, str):
+            self.input_directory = Path(input_directory)
+        if isinstance(output_dir, str):
+            self.output_dir = Path(output_dir)
         self.parameters = parameters
         self.verbose = verbose
+        configure_logging()
         self.logger = logging.getLogger(DEFAULT_LOGGER_NAME)
         if quiet:
             self.logger.setLevel(logging.ERROR)
@@ -63,7 +68,10 @@ class kopare_main:
 
         self.write_intermediate_files = self.parameters["Write_intermediate_files"]
         self.dcmSeries = None
-        self.imageData_original = None
+        self.image_array_original = None
+        self.patient_matrix = None
+        self.logger.info(f"Kopare main initialised with input directory: {self.input_directory}")
+        self.start_time = datetime.datetime.now()
 
 
     # ----------------------------------------------------------------------------------------
@@ -71,6 +79,7 @@ class kopare_main:
     # ----------------------------------------------------------------------------------------
     def _process_input_directory(self) -> None:
         """Process the input directory."""
+        start_time = datetime.datetime.now()
         if not self.input_directory:
             self.logger.error("No input files found to process.")
             return None
@@ -80,13 +89,14 @@ class kopare_main:
         except ValueError:
             raise ValueError(f"ERROR: More than one DICOM series found in input directory: {self.input_directory}")
         self.logger.info("Found %d DICOMs", len(self.dcmSeries))
-        vtiDict = self.dcmSeries.buildVTIDict(TRUE_ORIENTATION=self.parameters.get("Write_true_orientation_image_data", False))
-        if len(vtiDict) != 1:
+        self.image_array_original, self.patient_meta = self.dcmSeries.getPixelDataAsNumpy()
+        arr_shape = self.image_array_original.shape
+        if arr_shape[3] != 1:
             raise ValueError(f"ERROR: More than one volume data found in input directory: {self.input_directory}")
-        ii = list(vtiDict.values())[0]
-        scale = self.parameters.get("Scale", 1.0)
-        self.imageData_original = kopare_utils.scaleImageData(ii, scaleFactor=scale)
-        self.latest_imageData = self.imageData_original
+        self.image_array_original = self.image_array_original[:,:,:,0]
+        self.image_array_latest = self.image_array_original
+        delta = datetime.datetime.now() - start_time
+        self.logger.info(f"--- Input directory processed in {delta.total_seconds()} seconds")
 
     # ----------------------------------------------------------------------------------------
     # Main processing
@@ -94,30 +104,29 @@ class kopare_main:
     def run(self) -> int:
         """Run the processing pipeline."""
         self.logger.info("Starting processing")
+        self.start_time = datetime.datetime.now()
         self.logger.info("Input directory: %s", self.input_directory)
         self.logger.info("Output directory: %s", self.output_dir)
         self.logger.info("Loaded %d parameter entries", len(self.parameters))
 
         self._process_input_directory()
+        
+        # # Set up parameters
+        # medFilterSize = self.parameters["Median_filter_size"]
 
-        # Set up parameters
-        medFilterSize = self.parameters["Median_filter_size"]
-
-        self._write_intermediate_files(self.imageData_original, f"imageData_original")
+        self._write_intermediate_files(f"imageData_original")
 
         ## DATA PREPARATION STEPS
         self._bias_field_correction()
-        A_for_inverse = vtkfilters.getArrayAsNumpy(self.latest_imageData, PixelData, RETURN_3D=True)
         self._denoise()
         self._median_filter()
         self._gaussian_smooth()
 
         ## THIS IS THE MAIN FUNCTION CALL - BIAS FIELD CORRECTION, MEDIAN FILTERING, AND EXTERNAL AIR MASKING
-        image_mask_external = kopare_utils.mask_external_air(imageData=self.latest_imageData, 
-                                                        arrayName=PixelData, 
-                                                        n_shrink_wrap_iterations=self.parameters.get("n_shrink_wrap_iterations", 5))
-        # self._write_intermediate_files(face_contour, f"contour_external_air")
-        self._write_intermediate_files(image_mask_external, f"mask_external_air")
+        image_mask_external = kopare_utils.mask_external_air(image_array=self.image_array_latest, 
+                                                        n_iterations=self.parameters.get("n_shrink_wrap_iterations", 5))
+        self._write_intermediate_files(f"mask_external_air", image_mask_external)
+        return
 
         ## SINUS / AIRWAYS
         Amask_external = vtkfilters.getArrayAsNumpy(image_mask_external, LabelMap, RETURN_3D=True)
@@ -126,12 +135,12 @@ class kopare_main:
 
         ## INVERSION AND MASKING
         A_inverse = kopare_utils.signalLogInverse(A_for_inverse)
-        self._write_intermediate_files(A_inverse, f"imageData_inv")
+        self._write_intermediate_files(f"imageData_inv")
         AI_C = kopare_utils.contrastStretch_percentile(A_inverse)
-        self._write_intermediate_files(AI_C, f"imageData_inv_contrast_stretched")
+        self._write_intermediate_files(f"imageData_inv_contrast_stretched")
         AI_C[Amask_external<0.5] = 0.0
         AI_C[sinus_and_airways_mask<0.5] = 0.0
-        self._write_intermediate_files(AI_C, f"imageData_inv_masked")
+        self._write_intermediate_files(f"imageData_inv_masked")
 
         # Smooth edges at mask boundaries
         A_masked_smoothed = kopare_utils.smooth_at_mask_edge(AI_C, 
@@ -158,48 +167,72 @@ class kopare_main:
 
 
     def _denoise(self):
+        start_time = datetime.datetime.now()
         if self.parameters["Denoising_alpha"] > 0:
             A = vtkfilters.getArrayAsNumpy(self.latest_imageData, PixelData, RETURN_3D=True)
             A_DN = kopare_utils.denoise3DA(A, self.parameters["Denoising_alpha"], self.parameters["Denoising_patch_size"], self.parameters["Denoising_patch_distance"])
             vtkfilters.setArrayFromNumpy(self.latest_imageData, A_DN, PixelData, IS_3D=True, SET_SCALAR=True)
             if self.write_intermediate_files:
                 self._write_intermediate_files(self.latest_imageData, f"imageData_denoised")
+            delta = datetime.datetime.now() - start_time
+            self.logger.info(f"--- Denoising performed in {delta.total_seconds()} seconds")
         else:
             self.logger.warning("Denoising not performed as Denoising_alpha is 0")
 
 
     def _gaussian_smooth(self):
+        start_time = datetime.datetime.now()
         if self.parameters["Gaussian_smoothing_sigma"] > 0:
             imageData_smoothed = kopare_utils.gaussianSmooth(self.latest_imageData, self.parameters["Gaussian_smoothing_sigma"], self.parameters["Gaussian_smoothing_radius_factor"])
             if self.write_intermediate_files:
                 self._write_intermediate_files(imageData_smoothed, f"imageData_smoothed")
             self.latest_imageData = imageData_smoothed
+            delta = datetime.datetime.now() - start_time
+            self.logger.info(f"--- Gaussian smoothing performed in {delta.total_seconds()} seconds")
         else:
             self.logger.warning("Gaussian smoothing not performed as Gaussian_smoothing_sigma is 0")
 
 
     def _median_filter(self):
+        start_time = datetime.datetime.now()
         if self.parameters["Median_filter_size"] > 0:
             imageData_median = vtkfilters.filterVtiMedian(vtiObj=self.latest_imageData, filterKernalSize=self.parameters["Median_filter_size"])
             if self.write_intermediate_files:
                 self._write_intermediate_files(imageData_median, f"imageData_median")
             self.latest_imageData = imageData_median
+            delta = datetime.datetime.now() - start_time
+            self.logger.info(f"--- Median filtering performed in {delta.total_seconds()} seconds")
         else:
             self.logger.warning("Median filtering not performed as Median_filter_size is 0")
 
 
-    def _bias_field_correction(self, inputData=None):
-        if inputData is None:
-            inputData = self.latest_imageData
+    def _bias_field_correction(self):
+        """
+        Bias field correction using SimpleITK or scipy.ndimage.gaussian_filter.
+
+        - Both of these algorithms are slow. 
+        - scipy method is probably better but leaves some noise at tissue edges.
+
+        """
+        start_time = datetime.datetime.now()
         if self.parameters["BC_Number_of_fitting_levels"] > 0:
-            imageData_BC = kopare_utils.biasFieldCorrection(inputData, PixelData, self.parameters["BC_Number_of_fitting_levels"], self.parameters["BC_Maximum_number_of_iterations"], self.parameters["BC_Shrink_factor"])
-            if self.write_intermediate_files:
-                self._write_intermediate_files(imageData_BC, f"imageData_BC")
-            self.latest_imageData = imageData_BC
+            # imageData_BC = kopare_utils.biasFieldCorrection(self._build_image_data(), 
+            #                                                 PixelData, 
+            #                                                 self.parameters["BC_Number_of_fitting_levels"], 
+            #                                                 self.parameters["BC_Maximum_number_of_iterations"], 
+            #                                                 self.parameters["BC_Shrink_factor"])
+            # self.image_array_latest = self._image_data_to_array(imageData_BC)
+            image_array_BC, _, _ = kopare_utils.bias_correct_3d(self.image_array_original, 
+                                                                subsample_factor=self.parameters.get("BC_Subsample_factor", 3))
+            self.image_array_latest = image_array_BC
+            self._write_intermediate_files(f"imageData_BC")
+            delta = datetime.datetime.now() - start_time
+            self.logger.info(f"--- Bias field correction performed in {delta.total_seconds()} seconds")
         else:
             self.logger.warning("Bias field correction not performed as BC_Number_of_fitting_levels is 0")
 
     def _sinus_and_airways_detection(self, Amask_external):        
+        start_time = datetime.datetime.now()
         sinus_and_airways_mask = np.ones(Amask_external.shape) # Default in case do not run
         if self.parameters["Sinus_detection_method"] and self.parameters["Sinus_airway_parameters"][self.parameters["Sinus_detection_method"]]:
             Aoriginal = vtkfilters.getArrayAsNumpy(self.latest_imageData, PixelData, RETURN_3D=True)
@@ -211,29 +244,35 @@ class kopare_main:
             image_sinus_airways_mask = vtkfilters.duplicateImageData(self.imageData_original)
             vtkfilters.setArrayFromNumpy(image_sinus_airways_mask, sinus_and_airways_mask.astype(np.int16), LabelMap, IS_3D=True, SET_SCALAR=True)
             self._write_intermediate_files(image_sinus_airways_mask, f"mask_sinus_and_airways")
+            delta = datetime.datetime.now() - start_time
+            self.logger.info(f"--- Sinus and airways detection performed in {delta.total_seconds()} seconds")
         else:
             self.logger.warning(f"Sinus and airways detection not performed. Detection method unknown: {self.parameters['Sinus_detection_method']}")
         return sinus_and_airways_mask
 
+    def _build_image_data(self, image_array: np.ndarray=None):
+        imageDataD = vtkfilters.buildRawImageData(self.patient_meta.Dimensions, 
+                                                    self.patient_meta.Spacing, 
+                                                    self.patient_meta.Origin)
+        if image_array is None:
+            image_array = self.image_array_latest
+        vtkfilters.setArrayFromNumpy(imageDataD, image_array, PixelData, IS_3D=True, SET_SCALAR=True)
+        return imageDataD
 
-    def _write_intermediate_files(self, imageData: vtk.vtkImageData | np.ndarray, output_prefix: str) -> None:
+    def _image_data_to_array(self, image_data):
+        return vtkfilters.getArrayAsNumpy(image_data, PixelData, RETURN_3D=True)
+
+    def _write_intermediate_files(self, output_prefix: str, image_array: np.ndarray | None = None) -> None:
         """Write intermediate files to output directory."""
         if not self.write_intermediate_files:
             return
-        if isinstance(imageData, np.ndarray):
-            imageDataD = vtkfilters.duplicateImageData(self.latest_imageData)
-            vtkfilters.setArrayFromNumpy(imageDataD, imageData, PixelData, IS_3D=True, SET_SCALAR=True)
-            imageData = imageDataD
+        imageDataD = self._build_image_data(image_array)
         output_format = self.parameters["Output_format"].lower()
         if not output_format.startswith("."):
             output_format = "." + output_format
         if not output_format in PERMITTED_OUTPUT_FORMATS:
             raise ValueError(f"ERROR: Invalid output format: {output_format}. Permitted formats: {PERMITTED_OUTPUT_FORMATS}")
-        if vtkfilters.isVTP(imageData):
-            fOut = fIO.writeVTKFile(imageData, self.output_dir / f"{output_prefix}.stl")
-            self.logger.info(f"Wrote {output_prefix} STL file to {fOut}")
-            return
-        fOut = fIO.writeVTKFile(imageData, self.output_dir / f"{output_prefix}{output_format}")
+        fOut = fIO.writeVTKFile(imageDataD, self.output_dir / f"{output_prefix}{output_format}")
         self.logger.info(f"Wrote {output_prefix}{output_format} file to {fOut}")
 
 # =========================================================================================
@@ -279,8 +318,6 @@ def resolve_output_dir(
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point."""
     args = parse_args(argv)
-    configure_logging(verbose=args.verbose)
-    logger = logging.getLogger(DEFAULT_LOGGER_NAME)
 
     input_directory = args.input_dir.expanduser().resolve()
     parameter_file = args.parameter_file.expanduser().resolve()
@@ -291,7 +328,7 @@ def main(argv: list[str] | None = None) -> int:
         parameters = load_parameters(parameter_file)
         output_dir.mkdir(parents=True, exist_ok=True)
     except Exception as exc:
-        logger.error("ERROR: %s", exc)
+        print(f"ERROR: {exc}")
         return 1
 
     app = kopare_main(

@@ -1,44 +1,45 @@
 from ngawari import vtkfilters
 import vtk
 import numpy as np
+from scipy.ndimage import gaussian_filter
 import logging
 from skimage.filters import threshold_otsu, rank
 from skimage.measure import label
 from skimage import img_as_float
-from skimage.morphology import binary_erosion, ball
+from skimage.morphology import binary_erosion, ball, binary_dilation
 from skimage.restoration import denoise_nl_means, estimate_sigma
 from skimage import exposure
 import SimpleITK as sitk
 
 logger = logging.getLogger("kopare")
 
-def mask_external_air(imageData: vtk.vtkImageData, 
-                    arrayName: str,
-                    n_shrink_wrap_iterations: int = 5,
-                    ) -> vtk.vtkImageData :
+def mask_external_air(image_array: np.ndarray, 
+                    n_iterations: int = 5,
+                    ) -> np.ndarray :
     """
     Mask external air in a 3D volume data.
 
     Args:
-        imageData: vtkImageData object containing the volume data.
-        arrayName: name of the array containing the volume data.
-        n_shrink_wrap_iterations: number of iterations for the shrink wrap algorithm. Default is 5.
+        image_array: vtkImageData object containing the volume data.
+        n_iterations: number of iterations for the shrink wrap algorithm. Default is 5.
     Returns:
         mask: numpy array containing the mask.
     """
-    if n_shrink_wrap_iterations > 5:
-        n_shrink_wrap_iterations = 5
-        logger.warning(f"Set n_shrink_wrap_iterations to {n_shrink_wrap_iterations} (to avoid memory issues)")
-    A = vtkfilters.getArrayAsNumpy(imageData, arrayName, RETURN_3D=True)
-    airThreshold = _get_air_threshold_from_slices(A)
+    if n_iterations > 5:
+        n_iterations = 5
+        logger.warning(f"Set n_iterations to {n_iterations} (to avoid memory issues)")
+    airThreshold = _get_air_threshold_from_slices(image_array)
     logger.debug(f"Air threshold is {airThreshold}")
-    face_contour = _build_air_contour(imageData, airThreshold, n_shrink_wrap_iterations)
-    imageData_mask = vtkfilters.duplicateImageData(imageData)
-    vtkfilters.filterMaskImageBySurface(imageData_mask, face_contour, fill_value=1, arrayName="LabelMap")
-    # mask = A < airThreshold
-    # mask = keep_components_touching_side_faces(mask)
-    vtkfilters.setArrayAsScalars(imageData_mask, "LabelMap")
-    return imageData_mask
+
+    # face_contour = _build_air_contour(imageData, airThreshold, n_shrink_wrap_iterations)
+    # imageData_mask = vtkfilters.duplicateImageData(imageData)
+    # vtkfilters.filterMaskImageBySurface(imageData_mask, face_contour, fill_value=1, arrayName="LabelMap")
+    mask = image_array < airThreshold
+    for _ in range(n_iterations):
+        mask = binary_erosion(mask, ball(1))
+    for _ in range(n_iterations):
+        mask = binary_dilation(mask, ball(1))
+    return mask.astype(np.int16)
 
 
 def _build_air_contour(imageData: vtk.vtkImageData, airThreshold: float, n_shrink_wrap_iterations: int) -> vtk.vtkPolyData:
@@ -323,6 +324,83 @@ def sitkHelper_ITKToVTKImage(imObj: sitk.Image, arrayName: str = 'PixelData') ->
     vtkfilters.addNpArray(ii, arr, arrayName, SET_SCALAR=True)
     return ii
 
+
+
+
+def bias_correct_3d(image, sigma=(30, 30, 30), iterations=5, epsilon=1e-6, tissue_percentiles=(10, 90), subsample_factor=1.0, mask=None):
+    """
+    3D multiplicative bias-field correction.
+
+    Parameters
+    ----------
+    image : ndarray
+        3D image, expected to have positive intensities.
+    sigma : tuple of floats
+        Gaussian smoothing scale, in voxels.
+        Should be substantially larger than anatomical structures.
+    iterations : int
+        Number of correction iterations.
+    epsilon : float
+        Numerical stability.
+    tissue_percentiles : tuple
+        Initial percentile range used to identify tissue.
+    subsample_factor : float
+        Subsample factor for the image. Default is 1.0.
+    mask : ndarray, optional
+        Optional foreground mask.
+
+    Returns
+    -------
+    corrected : ndarray
+        Bias-corrected image.
+    bias_field : ndarray
+        Estimated multiplicative bias field.
+    tissue_mask : ndarray
+        Final tissue mask.
+    """
+    image = np.asarray(image, dtype=np.float64)
+    if image.ndim != 3:
+        raise ValueError("Input must be a 3D image")
+    if np.any(image < 0):
+        raise ValueError("Image must have non-negative intensities")
+    # Initial foreground mask
+    if mask is None:
+        foreground = image > 0
+    else:
+        foreground = np.asarray(mask, dtype=bool) & (image > 0)
+    if not np.any(foreground):
+        raise ValueError("No foreground voxels")
+
+    # Initial tissue intensity range
+    values = image[foreground]
+    low, high = np.percentile(values, tissue_percentiles)
+    tissue = (foreground & (image >= low) & (image <= high))
+    log_image = np.log(np.maximum(image, epsilon))
+    if subsample_factor > 1.0:
+        log_image = log_image[::subsample_factor, ::subsample_factor, ::subsample_factor]
+        tissue = tissue[::subsample_factor, ::subsample_factor, ::subsample_factor]
+        foreground = foreground[::subsample_factor, ::subsample_factor, ::subsample_factor]
+    log_bias = np.zeros_like(log_image)
+    for _ in range(iterations):
+        # Estimate smooth bias field using normalised convolution
+        numerator = gaussian_filter(tissue.astype(float) * (log_image - log_bias), sigma=sigma)
+        denominator = gaussian_filter(tissue.astype(float), sigma=sigma)
+        estimate = numerator / np.maximum(denominator, epsilon)
+        # Update bias estimate
+        log_bias += estimate
+        # Remove arbitrary global offset
+        offset = np.median(log_bias[tissue])
+        log_bias -= offset
+        # Update corrected image
+        corrected_log = log_image - log_bias
+        # Update tissue mask using corrected intensities
+        tissue_values = corrected_log[foreground]
+        low, high = np.percentile(tissue_values, tissue_percentiles)
+        tissue = (foreground & (corrected_log >= low) & (corrected_log <= high))
+
+    bias_field = np.exp(log_bias)
+    corrected = image / bias_field
+    return corrected, bias_field, tissue
 
 
 def biasFieldCorrection(imageData: vtk.vtkImageData, arrayName: str, numberFittingLevels: int = 4,
