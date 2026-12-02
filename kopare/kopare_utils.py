@@ -15,6 +15,7 @@ logger = logging.getLogger("kopare")
 
 def mask_external_air(image_array: np.ndarray, 
                     n_iterations: int = 5,
+                    n_largest_regions: int = 2,
                     ) -> np.ndarray :
     """
     Mask external air in a 3D volume data.
@@ -22,6 +23,7 @@ def mask_external_air(image_array: np.ndarray,
     Args:
         image_array: vtkImageData object containing the volume data.
         n_iterations: number of iterations for the shrink wrap algorithm. Default is 5.
+        n_largest_regions: number of largest connected regions to keep. Default is 2.
     Returns:
         mask: numpy array containing the mask.
     """
@@ -35,10 +37,22 @@ def mask_external_air(image_array: np.ndarray,
     # imageData_mask = vtkfilters.duplicateImageData(imageData)
     # vtkfilters.filterMaskImageBySurface(imageData_mask, face_contour, fill_value=1, arrayName="LabelMap")
     mask = image_array < airThreshold
+
+
     for _ in range(n_iterations):
-        mask = binary_erosion(mask, ball(1))
+        mask = binary_erosion(mask)#, ball(1))
     for _ in range(n_iterations):
-        mask = binary_dilation(mask, ball(1))
+        mask = binary_dilation(mask)#, ball(1))
+    mask = keep_components_touching_side_faces(mask)
+
+    # Keep only the N largest connected regions
+    labelled = label(mask, connectivity=1)
+    if labelled.max() > 0:
+        counts = np.bincount(labelled.ravel())
+        counts[0] = 0  # ignore background
+        largest_labels = np.argsort(counts)[::-1][:n_largest_regions]
+        largest_labels = [lbl for lbl in largest_labels if counts[lbl] > 0]
+        mask = np.isin(labelled, largest_labels)
     return mask.astype(np.int16)
 
 
@@ -327,7 +341,7 @@ def sitkHelper_ITKToVTKImage(imObj: sitk.Image, arrayName: str = 'PixelData') ->
 
 
 
-def bias_correct_3d(image, sigma=(30, 30, 30), iterations=5, epsilon=1e-6, tissue_percentiles=(10, 90), subsample_factor=1.0, mask=None):
+def bias_correct_3d(image, sigma=(30, 30, 30), iterations=5, epsilon=1e-6, tissue_percentiles=(10, 90), mask=None):
     """
     3D multiplicative bias-field correction.
 
@@ -344,8 +358,6 @@ def bias_correct_3d(image, sigma=(30, 30, 30), iterations=5, epsilon=1e-6, tissu
         Numerical stability.
     tissue_percentiles : tuple
         Initial percentile range used to identify tissue.
-    subsample_factor : float
-        Subsample factor for the image. Default is 1.0.
     mask : ndarray, optional
         Optional foreground mask.
 
@@ -376,10 +388,6 @@ def bias_correct_3d(image, sigma=(30, 30, 30), iterations=5, epsilon=1e-6, tissu
     low, high = np.percentile(values, tissue_percentiles)
     tissue = (foreground & (image >= low) & (image <= high))
     log_image = np.log(np.maximum(image, epsilon))
-    if subsample_factor > 1.0:
-        log_image = log_image[::subsample_factor, ::subsample_factor, ::subsample_factor]
-        tissue = tissue[::subsample_factor, ::subsample_factor, ::subsample_factor]
-        foreground = foreground[::subsample_factor, ::subsample_factor, ::subsample_factor]
     log_bias = np.zeros_like(log_image)
     for _ in range(iterations):
         # Estimate smooth bias field using normalised convolution

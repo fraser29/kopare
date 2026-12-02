@@ -4,9 +4,6 @@
     "Scale": 1000, 
     "Median_filter_size": 0,
     "Output_format": "vti",
-    "BC_Number_of_fitting_levels": 4,
-    "BC_Maximum_number_of_iterations": 150,
-    "BC_Shrink_factor": 4,
     "Denoising_alpha": 0,
     "Denoising_patch_size": 9,
     "Denoising_patch_distance": 5,
@@ -14,6 +11,15 @@
     "Gaussian_smoothing_radius_factor": 1.5,
     "EdgeSmoothing_nIterations": 3,
     "n_shrink_wrap_iterations": 4,
+    "BiasFieldCorrection_method": "scipy",
+    "BiasFieldCorrection_parameters": {
+        "BC_subsample_factor": 3,
+        "BC_sigma": [30, 30, 30],
+        "BC_iterations": 5,
+        "BC_Number_of_fitting_levels": 4,
+        "BC_Maximum_number_of_iterations": 150,
+        "BC_Shrink_factor": 4
+    },
     "Sinus_detection_method": "",
     "Sinus_airway_parameters": {
         "persistent_dark_after_smoothing": {

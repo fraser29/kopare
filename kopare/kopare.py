@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 import numpy as np
 import datetime
+from scipy.ndimage import gaussian_filter
 
 from kopare import kopare_utils
 from kopare.sinus_detection import segment_sinus_and_airways
@@ -118,45 +119,42 @@ class kopare_main:
 
         ## DATA PREPARATION STEPS
         self._bias_field_correction()
-        self._denoise()
-        self._median_filter()
-        self._gaussian_smooth()
+        # self._denoise()
+        # self._median_filter()
+        # self._gaussian_smooth()
 
         ## THIS IS THE MAIN FUNCTION CALL - BIAS FIELD CORRECTION, MEDIAN FILTERING, AND EXTERNAL AIR MASKING
         image_mask_external = kopare_utils.mask_external_air(image_array=self.image_array_latest, 
                                                         n_iterations=self.parameters.get("n_shrink_wrap_iterations", 5))
         self._write_intermediate_files(f"mask_external_air", image_mask_external)
-        return
 
         ## SINUS / AIRWAYS
-        Amask_external = vtkfilters.getArrayAsNumpy(image_mask_external, LabelMap, RETURN_3D=True)
-        sinus_and_airways_mask = self._sinus_and_airways_detection(Amask_external)
-
+        sinus_and_airways_mask = self._sinus_and_airways_detection(image_mask_external)
 
         ## INVERSION AND MASKING
-        A_inverse = kopare_utils.signalLogInverse(A_for_inverse)
+        self.image_array_latest = kopare_utils.signalLogInverse(self.image_array_latest)
         self._write_intermediate_files(f"imageData_inv")
-        AI_C = kopare_utils.contrastStretch_percentile(A_inverse)
+        self.image_array_latest = kopare_utils.contrastStretch_percentile(self.image_array_latest)
         self._write_intermediate_files(f"imageData_inv_contrast_stretched")
-        AI_C[Amask_external<0.5] = 0.0
-        AI_C[sinus_and_airways_mask<0.5] = 0.0
+        self.image_array_latest[image_mask_external>0.5] = 0.0
+        self.image_array_latest[sinus_and_airways_mask>0.5] = 0.0
         self._write_intermediate_files(f"imageData_inv_masked")
 
         # Smooth edges at mask boundaries
-        A_masked_smoothed = kopare_utils.smooth_at_mask_edge(AI_C, 
-                                                                 Amask_external, 
+        mask_all = image_mask_external + sinus_and_airways_mask
+        mask_all[mask_all>0.5] = 1.0
+        self.image_array_latest = kopare_utils.smooth_at_mask_edge(self.image_array_latest, 
+                                                                 mask_all, 
                                                                  n_iterations=self.parameters["EdgeSmoothing_nIterations"])
-        self._write_intermediate_files(A_masked_smoothed, f"imageData_masked_smoothed")
-        A_masked_smoothed[Amask_external<0.5] = 0.0
-        self._write_intermediate_files(A_masked_smoothed, f"imageData_pseudoCT")
+        self._write_intermediate_files(f"imageData_edge_smoothed")
+        self._gaussian_smooth()
+        self.image_array_latest[mask_all>0.5] = 0.0
+        self._write_intermediate_files(f"imageData_edge_smoothed_masked")
 
         ## WRITE PSEUDOCT DICOMS
-        image_masked = vtkfilters.duplicateImageData(self.imageData_original)
-        vtkfilters.setArrayFromNumpy(image_masked, A_masked_smoothed, PixelData, IS_3D=True, SET_SCALAR=True)
         self.dcmSeries.sortBySlice_InstanceNumber()
         tagUpdateDict={"SeriesNumber": int(self.dcmSeries.getTag("SeriesNumber"))*1000, "SeriesDescription": [0x0008103e, "LO", "Kopare PseudoCT"]}
-        scale = self.parameters.get("Scale", 1.0)
-        image_masked_s = kopare_utils.scaleImageData(image_masked, scaleFactor=1.0/scale)
+        image_masked_s = self._build_image_data()
         dcmDirOut = spydcm.dcmTK.writeVTIToDicoms(image_masked_s, 
                                                     self.dcmSeries[0], 
                                                     outputDir=self.output_dir, 
@@ -169,11 +167,9 @@ class kopare_main:
     def _denoise(self):
         start_time = datetime.datetime.now()
         if self.parameters["Denoising_alpha"] > 0:
-            A = vtkfilters.getArrayAsNumpy(self.latest_imageData, PixelData, RETURN_3D=True)
-            A_DN = kopare_utils.denoise3DA(A, self.parameters["Denoising_alpha"], self.parameters["Denoising_patch_size"], self.parameters["Denoising_patch_distance"])
-            vtkfilters.setArrayFromNumpy(self.latest_imageData, A_DN, PixelData, IS_3D=True, SET_SCALAR=True)
-            if self.write_intermediate_files:
-                self._write_intermediate_files(self.latest_imageData, f"imageData_denoised")
+            A_DN = kopare_utils.denoise3DA(self.image_array_latest, self.parameters["Denoising_alpha"], self.parameters["Denoising_patch_size"], self.parameters["Denoising_patch_distance"])
+            self.image_array_latest = A_DN
+            self._write_intermediate_files(f"imageData_denoised")
             delta = datetime.datetime.now() - start_time
             self.logger.info(f"--- Denoising performed in {delta.total_seconds()} seconds")
         else:
@@ -183,27 +179,23 @@ class kopare_main:
     def _gaussian_smooth(self):
         start_time = datetime.datetime.now()
         if self.parameters["Gaussian_smoothing_sigma"] > 0:
-            imageData_smoothed = kopare_utils.gaussianSmooth(self.latest_imageData, self.parameters["Gaussian_smoothing_sigma"], self.parameters["Gaussian_smoothing_radius_factor"])
-            if self.write_intermediate_files:
-                self._write_intermediate_files(imageData_smoothed, f"imageData_smoothed")
-            self.latest_imageData = imageData_smoothed
+            self.image_array_latest = gaussian_filter(self.image_array_latest.astype(float), sigma=self.parameters["Gaussian_smoothing_sigma"])
+            self._write_intermediate_files(f"imageData_smoothed")
             delta = datetime.datetime.now() - start_time
             self.logger.info(f"--- Gaussian smoothing performed in {delta.total_seconds()} seconds")
         else:
             self.logger.warning("Gaussian smoothing not performed as Gaussian_smoothing_sigma is 0")
 
-
-    def _median_filter(self):
-        start_time = datetime.datetime.now()
-        if self.parameters["Median_filter_size"] > 0:
-            imageData_median = vtkfilters.filterVtiMedian(vtiObj=self.latest_imageData, filterKernalSize=self.parameters["Median_filter_size"])
-            if self.write_intermediate_files:
-                self._write_intermediate_files(imageData_median, f"imageData_median")
-            self.latest_imageData = imageData_median
-            delta = datetime.datetime.now() - start_time
-            self.logger.info(f"--- Median filtering performed in {delta.total_seconds()} seconds")
-        else:
-            self.logger.warning("Median filtering not performed as Median_filter_size is 0")
+    # def _median_filter(self):
+    #     start_time = datetime.datetime.now()
+    #     if self.parameters["Median_filter_size"] > 0:
+    #         imageData_median = vtkfilters.filterVtiMedian(vtiObj=self.latest_imageData, filterKernalSize=self.parameters["Median_filter_size"])
+    #         self._write_intermediate_files(imageData_median, f"imageData_median")
+    #         self.latest_imageData = imageData_median
+    #         delta = datetime.datetime.now() - start_time
+    #         self.logger.info(f"--- Median filtering performed in {delta.total_seconds()} seconds")
+    #     else:
+    #         self.logger.warning("Median filtering not performed as Median_filter_size is 0")
 
 
     def _bias_field_correction(self):
@@ -215,35 +207,37 @@ class kopare_main:
 
         """
         start_time = datetime.datetime.now()
-        if self.parameters["BC_Number_of_fitting_levels"] > 0:
-            # imageData_BC = kopare_utils.biasFieldCorrection(self._build_image_data(), 
-            #                                                 PixelData, 
-            #                                                 self.parameters["BC_Number_of_fitting_levels"], 
-            #                                                 self.parameters["BC_Maximum_number_of_iterations"], 
-            #                                                 self.parameters["BC_Shrink_factor"])
-            # self.image_array_latest = self._image_data_to_array(imageData_BC)
-            image_array_BC, _, _ = kopare_utils.bias_correct_3d(self.image_array_original, 
-                                                                subsample_factor=self.parameters.get("BC_Subsample_factor", 3))
-            self.image_array_latest = image_array_BC
+        method = self.parameters.get("BiasFieldCorrection_method", None)
+        parameters = self.parameters.get("BiasFieldCorrection_parameters", {})
+        if method is not None:
+            if method == "scipy":
+                image_array_BC, _, _ = kopare_utils.bias_correct_3d(self.image_array_original, 
+                                                                    sigma=parameters.get("BC_sigma", [30, 30, 30]),
+                                                                    iterations=parameters.get("BC_iterations", 5))
+                self.image_array_latest = image_array_BC
+            elif method == "SimpleITK":
+                imageData_BC = kopare_utils.biasFieldCorrection(self._build_image_data(), 
+                                                                PixelData, 
+                                                                parameters.get("BC_Number_of_fitting_levels", 4), 
+                                                                parameters.get("BC_Maximum_number_of_iterations", 50), 
+                                                                parameters.get("BC_Shrink_factor", [2, 2, 2]))
+                self.image_array_latest = self._image_data_to_array(imageData_BC)
             self._write_intermediate_files(f"imageData_BC")
             delta = datetime.datetime.now() - start_time
             self.logger.info(f"--- Bias field correction performed in {delta.total_seconds()} seconds")
         else:
             self.logger.warning("Bias field correction not performed as BC_Number_of_fitting_levels is 0")
 
-    def _sinus_and_airways_detection(self, Amask_external):        
+    def _sinus_and_airways_detection(self, image_mask_external: np.ndarray):        
         start_time = datetime.datetime.now()
-        sinus_and_airways_mask = np.ones(Amask_external.shape) # Default in case do not run
+        sinus_and_airways_mask = np.zeros(image_mask_external.shape) # Default in case do not run
         if self.parameters["Sinus_detection_method"] and self.parameters["Sinus_airway_parameters"][self.parameters["Sinus_detection_method"]]:
-            Aoriginal = vtkfilters.getArrayAsNumpy(self.latest_imageData, PixelData, RETURN_3D=True)
-            sinus_and_airways_mask = segment_sinus_and_airways(Aoriginal,
-                                                            Amask_external, 
+            sinus_and_airways_mask = segment_sinus_and_airways(self.image_array_original,
+                                                            image_mask_external, 
                                                             method=self.parameters["Sinus_detection_method"], 
                                                             **self.parameters["Sinus_airway_parameters"][self.parameters["Sinus_detection_method"]])
             
-            image_sinus_airways_mask = vtkfilters.duplicateImageData(self.imageData_original)
-            vtkfilters.setArrayFromNumpy(image_sinus_airways_mask, sinus_and_airways_mask.astype(np.int16), LabelMap, IS_3D=True, SET_SCALAR=True)
-            self._write_intermediate_files(image_sinus_airways_mask, f"mask_sinus_and_airways")
+            self._write_intermediate_files(f"mask_sinus_and_airways", sinus_and_airways_mask.astype(np.int16))
             delta = datetime.datetime.now() - start_time
             self.logger.info(f"--- Sinus and airways detection performed in {delta.total_seconds()} seconds")
         else:
@@ -272,7 +266,9 @@ class kopare_main:
             output_format = "." + output_format
         if not output_format in PERMITTED_OUTPUT_FORMATS:
             raise ValueError(f"ERROR: Invalid output format: {output_format}. Permitted formats: {PERMITTED_OUTPUT_FORMATS}")
-        fOut = fIO.writeVTKFile(imageDataD, self.output_dir / f"{output_prefix}{output_format}")
+        working_dir = self.output_dir / "kopare_working"
+        working_dir.mkdir(parents=True, exist_ok=True)
+        fOut = fIO.writeVTKFile(imageDataD, working_dir / f"{output_prefix}{output_format}")
         self.logger.info(f"Wrote {output_prefix}{output_format} file to {fOut}")
 
 # =========================================================================================
