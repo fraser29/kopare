@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kopare"
-version = "0.1.0"
+version = "0.1.1"
 description = "Mask MRI data."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -17,8 +17,8 @@ classifiers = [
 ]
 dependencies = [
     "vtk>=9.3",
-    "spydcmtk>=1.2.22",
-    "ngawari>=0.1.19",
+    "spydcmtk>=1.2.27",
+    "ngawari>=0.1.21",
     "scikit-image>=0.25.0",
     "SimpleITK>=2.5.3",
     "PyWavelets>=1.8.0"

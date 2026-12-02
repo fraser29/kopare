@@ -5,7 +5,7 @@ Kōpare is Māori for "facial mask".
 
 ## Main role
 
-Mask external and internal air and invert ZTE MRI to generate pseudoCT DICOM images. 
+Mask external and internal air and invert MRI to generate pseudoCT DICOM images. 
 
 ## Installation
 
