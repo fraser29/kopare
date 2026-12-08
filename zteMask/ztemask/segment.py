@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy.ndimage import (
     binary_fill_holes,
+    distance_transform_edt,
     generate_binary_structure,
     label,
 )
@@ -57,8 +58,10 @@ def segment_volume(
     *,
     air_fraction: float | None = None,
     min_component_fraction: float = 0.01,
-    min_internal_mm3: float = 2.0,
+    min_internal_mm3: float = 50.0,
+    min_internal_width_mm: float = 4.0,
     internal_air_present_ml: float = 0.05,
+    border_bone_mm: float = 16.0,
 ) -> SegmentationResult:
     """Label ``volume`` with the three-class mask.
 
@@ -77,8 +80,21 @@ def segment_volume(
         second body part.
     min_internal_mm3:
         Internal-air components smaller than this are relabelled tissue.
+        Airways and sinuses, including in infants, are larger than the
+        cortical-bone islands that the air threshold otherwise calls internal.
+        50 mm³ is about a 4.6 mm cube. Zero keeps every component.
+    min_internal_width_mm:
+        Smallest thickness an internal-air component may have. A component
+        that a half-width erosion removes entirely is relabelled tissue, so a
+        cortical sheet goes and a sinus or airway of at least this width
+        stays whole. Zero disables the check.
     internal_air_present_ml:
         Below this total volume the report flags internal air as absent.
+    border_bone_mm:
+        Dark signal between the image border and the body, up to this depth,
+        is cut-face bone and is labelled tissue. A black gap stops the search,
+        so an open mouth or an airway that leaves the field of view stays air.
+        Zero disables the reclaim.
     """
     from ztemask.histogram import estimate_thresholds
 
@@ -111,8 +127,23 @@ def segment_volume(
         "tissue after cross-sectional hole filling. Air connected to the "
         "outside is external. Bone is labelled tissue."
     )
+    border_bone = _reclaim_border_bone(
+        body,
+        data,
+        spacing_arr,
+        noise_floor=max(2.0, 0.15 * float(thresholds.air_intensity)),
+        max_mm=float(border_bone_mm),
+    )
+    if np.any(border_bone):
+        body = body | border_bone
+        notes.append(
+            "Dark signal between the image border and the body, up to "
+            f"{border_bone_mm:.0f} mm and with no black gap, was labelled tissue. "
+            "A black opening, such as an open mouth or an airway leaving the "
+            "field of view, stays air."
+        )
 
-    inside_air = body & (normalized < np.float32(air_fraction))
+    inside_air = body & (normalized < np.float32(air_fraction)) & ~border_bone
     inside_air, n_dropped = _drop_small_components(
         inside_air, spacing_arr, min_internal_mm3
     )
@@ -120,6 +151,14 @@ def segment_volume(
         notes.append(
             f"Relabelled {n_dropped} internal-air components smaller than "
             f"{min_internal_mm3:.1f} mm^3 as tissue."
+        )
+    inside_air, n_thin = _drop_thin_components(
+        inside_air, spacing_arr, min_internal_width_mm
+    )
+    if n_thin:
+        notes.append(
+            f"Relabelled {n_thin} internal-air components thinner than "
+            f"{min_internal_width_mm:.1f} mm as tissue."
         )
 
     tissue = body & ~inside_air
@@ -197,6 +236,55 @@ def _fill_cross_sectional_holes(body: np.ndarray) -> np.ndarray:
     return filled
 
 
+def _reclaim_border_bone(
+    body: np.ndarray,
+    image: np.ndarray,
+    spacing: np.ndarray,
+    noise_floor: float,
+    max_mm: float,
+) -> np.ndarray:
+    """Label cut-face bone on the image border as tissue.
+
+    From each face, walk inward. Leading black voxels are outside the body
+    and are skipped. Voxels above ``noise_floor`` are kept, up to ``max_mm``,
+    when the walk then meets the body. A black voxel after that signal has
+    started is a real opening, and that ray is abandoned. An open mouth and
+    an airway leaving the field of view are black, so they are not reclaimed.
+    """
+    reclaimed = np.zeros(body.shape, dtype=bool)
+    if max_mm <= 0 or noise_floor <= 0 or not np.any(body):
+        return reclaimed
+    for axis in range(3):
+        inside = np.moveaxis(body, axis, 0)
+        values = np.moveaxis(image, axis, 0)
+        taken = np.moveaxis(reclaimed, axis, 0)
+        max_steps = max(1, int(round(max_mm / float(spacing[axis]))))
+        length = inside.shape[0]
+        for start, step in ((0, 1), (length - 1, -1)):
+            alive = np.ones(inside.shape[1:], dtype=bool)
+            hit = np.zeros(inside.shape[1:], dtype=bool)
+            shell = np.zeros(inside.shape[1:], dtype=np.int16)
+            candidate = np.zeros(inside.shape, dtype=bool)
+            for depth in range(length):
+                if not alive.any():
+                    break
+                index = start + step * depth
+                plane_inside = inside[index]
+                plane_value = values[index]
+                arrived = alive & plane_inside
+                hit |= arrived
+                alive &= ~arrived
+                take = alive & (plane_value >= noise_floor) & (shell < max_steps)
+                candidate[index] = take
+                shell += take.astype(np.int16)
+                overflow = alive & (plane_value >= noise_floor) & ~take
+                gap = alive & (plane_value < noise_floor) & (shell > 0)
+                alive &= ~(overflow | gap)
+            candidate &= hit
+            taken |= candidate
+    return reclaimed
+
+
 def _drop_small_components(
     mask: np.ndarray, spacing: np.ndarray, min_mm3: float
 ) -> tuple[np.ndarray, int]:
@@ -216,3 +304,30 @@ def _drop_small_components(
     kept = mask.copy()
     kept[drop] = False
     return kept, int(small_ids.size)
+
+
+def _drop_thin_components(
+    mask: np.ndarray, spacing: np.ndarray, min_width_mm: float
+) -> tuple[np.ndarray, int]:
+    """Drop internal air that an erosion of half ``min_width_mm`` removes.
+
+    The distance to the outside of the mask is the local half-thickness.
+    A component with no voxel at least half of ``min_width_mm`` from its
+    boundary is thinner than that width everywhere, which is cortex rather
+    than an airway or a sinus. Components that survive are kept whole.
+    """
+    if min_width_mm <= 0 or not np.any(mask):
+        return mask, 0
+    radius = float(min_width_mm) / 2.0
+    distance = distance_transform_edt(mask, sampling=tuple(float(value) for value in spacing))
+    core = distance >= radius
+    structure = generate_binary_structure(3, 3)
+    labels, n = label(mask, structure=structure)
+    if n == 0:
+        return mask, 0
+    keep_ids = np.unique(labels[core])
+    keep_ids = keep_ids[keep_ids != 0]
+    if int(keep_ids.size) == n:
+        return mask, 0
+    kept = np.isin(labels, keep_ids)
+    return kept, int(n - keep_ids.size)

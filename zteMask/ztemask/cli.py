@@ -62,8 +62,32 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--min-internal-mm3",
         type=float,
-        default=2.0,
-        help="Drop internal-air components smaller than this volume (default 2 mm^3).",
+        default=50.0,
+        help=(
+            "Relabel internal-air components smaller than this as tissue "
+            "(default 50 mm^3). Airways and sinuses are larger than cortical-bone "
+            "islands, including in infants. 0 keeps every component."
+        ),
+    )
+    parser.add_argument(
+        "--min-internal-width-mm",
+        type=float,
+        default=4.0,
+        help=(
+            "Relabel an internal-air component as tissue when it is thinner "
+            "than this everywhere (default 4 mm). A half-width erosion must "
+            "leave something. 0 disables the check."
+        ),
+    )
+    parser.add_argument(
+        "--border-bone-mm",
+        type=float,
+        default=16.0,
+        help=(
+            "Reclaim dark signal between the image border and the body, up to "
+            "this depth, as tissue (default 16). A black gap stops the search. "
+            "0 disables it."
+        ),
     )
     parser.add_argument("--version", action="version", version=f"ztemask {__version__}")
     return parser
@@ -122,6 +146,8 @@ def run(argv: list[str] | None = None) -> int:
         air_fraction=args.t_air,
         min_component_fraction=args.min_component_fraction,
         min_internal_mm3=args.min_internal_mm3,
+        min_internal_width_mm=args.min_internal_width_mm,
+        border_bone_mm=args.border_bone_mm,
     )
     for name, ml in result.volumes_ml.items():
         print(f"  {name:16s} {ml:8.2f} ml")

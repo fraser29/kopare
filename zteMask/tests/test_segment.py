@@ -94,6 +94,41 @@ class SegmentationTests(unittest.TestCase):
         self.assertEqual(result.mask[40, 20, 48], LABEL_TISSUE)
         self.assertTrue(any("smaller" in note for note in result.notes))
 
+    def test_cut_face_bone_is_tissue_and_a_black_opening_stays_external(self):
+        vol = np.zeros((20, 48, 36), dtype=np.float32)
+        vol[:, 10:, 6:30] = 100.0
+        # Dark cortex between the top border and the bright tissue.
+        vol[:, 3:10, 6:30] = 22.0
+        # A black channel through the tissue, open to the top border.
+        vol[:, :, 16:20] = 0.0
+        result = segment_volume(vol, spacing=(1.0, 1.0, 1.0), air_fraction=0.40, border_bone_mm=16.0)
+        bone = np.zeros(vol.shape, dtype=bool)
+        bone[:, 3:10, 6:16] = True
+        bone[:, 3:10, 20:30] = True
+        self.assertTrue(np.all(result.mask[bone] == LABEL_TISSUE))
+        self.assertTrue(np.all(result.mask[:, :3, 6:30] == LABEL_EXTERNAL_AIR))
+        self.assertTrue(np.all(result.mask[:, 12:, 16:20] == LABEL_EXTERNAL_AIR))
+        # The bright tissue beside the channel is still tissue.
+        self.assertEqual(result.mask[10, 20, 10], LABEL_TISSUE)
+
+    def test_thin_sheet_is_tissue_and_a_wide_cavity_stays_internal(self):
+        vol = np.zeros((48, 64, 48), dtype=np.float32)
+        vol[6:42, 6:58, 6:42] = 100.0
+        # Two-voxel sheet: 2 mm thick at 1 mm spacing, enclosed in the block.
+        vol[6:42, 12:14, 10:38] = 4.0
+        # Wide cavity, 16 mm on each side.
+        vol[16:32, 36:52, 16:32] = 4.0
+        result = segment_volume(
+            vol,
+            spacing=(1.0, 1.0, 1.0),
+            air_fraction=0.20,
+            min_internal_mm3=0.0,
+            min_internal_width_mm=4.0,
+        )
+        self.assertTrue(np.all(result.mask[20, 12:14, 20] == LABEL_TISSUE))
+        self.assertEqual(result.mask[24, 44, 24], LABEL_INTERNAL_AIR)
+        self.assertTrue(any("thinner" in note for note in result.notes))
+
     def test_threshold_override(self):
         vol, *_ = _phantom(with_cavity=True)
         thresholds = estimate_thresholds(vol)

@@ -56,7 +56,9 @@ Air below the threshold is split geometrically:
 1. Keep every connected component of voxels at or above the air threshold that is at least 1% of the largest component. A head stays one piece. An arm beside the torso is kept as well. Smaller fragments are labelled external air.
 2. Fill holes on every 2D cross-section, along each array axis, for two passes. A pharynx that leaves through the bottom of the field of view is still a hole on an axial section, so it is closed. A wide concavity such as the space under the chin is not a hole on any section and stays outside.
 3. Air inside the closed tissue is internal. Air outside it is external.
-4. Internal-air components smaller than 2 mm³ (noise and single dark voxels) are relabelled tissue.
+4. Internal-air components smaller than 50 mm³ are relabelled tissue. That removes cortical-bone islands. An airway or a sinus, including in an infant, is larger than this. `--min-internal-mm3 0` keeps every component.
+5. An internal-air component thinner than 4 mm everywhere is relabelled tissue. The test is an erosion of 2 mm: if nothing remains, the region is a sheet, such as cortex. A component that survives is kept whole, so an airway or a sinus is not shrunk. `--min-internal-width-mm 0` disables the check.
+6. Dark signal lying between the image border and the body, up to 16 mm and without a black gap, is cut-face bone and is labelled tissue. Leading black voxels are skipped. A black voxel after the signal has started is a real opening, so an open mouth, or an airway that leaves the bottom of the field of view, stays air.
 
 If the closed head contains no air, label 1 is unused. The JSON sidecar sets `internal_air_present` to false when the internal-air volume is below 0.05 ml. Both example series contain internal air (airway and sinuses).
 

@@ -52,7 +52,18 @@ normalize = false
 # Solid pieces smaller than this fraction of the largest are external air.
 # A second body part, such as an arm beside the torso, is kept.
 min_component_fraction = 0.01
-min_internal_mm3 = 2.0
+# Internal air smaller than this is tissue. Cortical-bone islands are smaller
+# than an airway or sinus, including in infants. 50 mm^3 is about a 4.6 mm cube.
+# 0 keeps every internal-air component.
+min_internal_mm3 = 50.0
+# Smallest thickness of an internal-air region, in millimetres. A component
+# that an erosion of half this width removes is tissue. Cortical sheets fail
+# it. An airway or sinus of at least this width is kept whole. 0 disables it.
+min_internal_width_mm = 4.0
+# Dark signal between the image border and the body, up to this depth, is
+# cut-face bone and is labelled tissue. A black gap stops the search, so an
+# open mouth or an airway leaving the field of view stays air. 0 disables it.
+border_bone_mm = 16.0
 save_volume = false
 
 [zte_sct]

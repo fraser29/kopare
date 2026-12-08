@@ -40,7 +40,9 @@ _BIAS_DEFAULTS = {
 _MASK_DEFAULTS = {
     "t_air": None,
     "min_component_fraction": 0.01,
-    "min_internal_mm3": 2.0,
+    "min_internal_mm3": 50.0,
+    "min_internal_width_mm": 4.0,
+    "border_bone_mm": 16.0,
     "save_volume": False,
     "json": None,
 }
@@ -193,6 +195,8 @@ def _run_mask(app, stage: dict) -> int:
         air_fraction=mask_cfg["t_air"],
         min_component_fraction=mask_cfg["min_component_fraction"],
         min_internal_mm3=mask_cfg["min_internal_mm3"],
+        min_internal_width_mm=mask_cfg["min_internal_width_mm"],
+        border_bone_mm=mask_cfg["border_bone_mm"],
     )
     folded = app.fold_sinus_into_mask(volume, result.mask)
     if folded is not result.mask:
@@ -245,7 +249,9 @@ def _mask_options(argv: list[str]) -> dict:
     options = {
         "t_air": None,
         "min_component_fraction": 0.01,
-        "min_internal_mm3": 2.0,
+        "min_internal_mm3": 50.0,
+        "min_internal_width_mm": 4.0,
+        "border_bone_mm": 16.0,
         "save_volume": False,
         "json": None,
         "plots": None,
@@ -261,6 +267,12 @@ def _mask_options(argv: list[str]) -> dict:
             index += 2
         elif flag == "--min-internal-mm3":
             options["min_internal_mm3"] = float(argv[index + 1])
+            index += 2
+        elif flag == "--min-internal-width-mm":
+            options["min_internal_width_mm"] = float(argv[index + 1])
+            index += 2
+        elif flag == "--border-bone-mm":
+            options["border_bone_mm"] = float(argv[index + 1])
             index += 2
         elif flag == "--json":
             options["json"] = argv[index + 1]
@@ -311,6 +323,10 @@ def _mask_argv(config: dict, series: Path, mask_path: Path) -> list[str]:
         _num(mask["min_component_fraction"]),
         "--min-internal-mm3",
         _num(mask["min_internal_mm3"]),
+        "--min-internal-width-mm",
+        _num(mask["min_internal_width_mm"]),
+        "--border-bone-mm",
+        _num(mask["border_bone_mm"]),
     ]
     if mask["t_air"] is not None:
         argv.extend(["--t-air", _num(mask["t_air"])])
@@ -429,6 +445,8 @@ def _validate_section(section: dict, name: str) -> None:
             _unit_fraction("ztemask.t_air", section["t_air"])
         _unit_fraction("ztemask.min_component_fraction", section["min_component_fraction"])
         _non_negative("ztemask.min_internal_mm3", section["min_internal_mm3"])
+        _non_negative("ztemask.min_internal_width_mm", section["min_internal_width_mm"])
+        _non_negative("ztemask.border_bone_mm", section["border_bone_mm"])
         if not isinstance(section["save_volume"], bool):
             raise ParameterError("ztemask.save_volume must be true or false")
         if section["json"] is not None and not isinstance(section["json"], str):
