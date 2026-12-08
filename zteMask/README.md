@@ -70,7 +70,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-Dependencies are `numpy`, `scipy`, `nibabel`, `pydicom`, and `matplotlib` (plots only). Run the commands below from the repository root so that `python -m ztemask` can import the package.
+Dependencies are `numpy`, `scipy`, `spydcmtk`, `ngawari`, and `matplotlib` (plots only). DICOM is read with spydcmtk and NIfTI is written with `ngawari.fIO`. Run the commands below from the repository root so that `python -m ztemask` can import the package.
 
 ## Run
 
@@ -155,7 +155,7 @@ The tests build a numeric head: a soft-tissue ellipsoid, a darker shell where bo
 ztemask/          package
   histogram.py    soft-tissue peak and the two histogram thresholds
   segment.py      three-class mask, including internal versus external air
-  io_dicom.py     DICOM series or NIfTI in, NIfTI out
+  io_dicom.py     DICOM via spydcmtk, NIfTI via ngawari.fIO
   plots.py        optional figures
   cli.py          command line
 tests/test_segment.py

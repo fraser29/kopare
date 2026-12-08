@@ -91,7 +91,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-Dependencies are `numpy`, `scipy`, `nibabel`, `pydicom`, and `matplotlib` (plots only). Run the commands below from this directory so that `python -m zte_sct` can import the package.
+Dependencies are `numpy`, `scipy`, `spydcmtk`, `ngawari`, and `matplotlib` (plots only). DICOM is read and written with spydcmtk. NIfTI is written with `ngawari.fIO`. Run the commands below from this directory so that `python -m zte_sct` can import the package.
 
 ## Run
 
@@ -212,7 +212,7 @@ The tests build a numeric head: a soft-tissue ball, a darker soft-tissue patch, 
 ```
 zte_sct/           package
   convert.py       inverse-log inversion and the two air ramps
-  io_dicom.py      DICOM series in, MR series and NIfTI out
+  io_dicom.py      DICOM via spydcmtk, NIfTI via ngawari.fIO
   plots.py         optional figures
   cli.py           command line
 tests/test_convert.py

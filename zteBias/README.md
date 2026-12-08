@@ -34,7 +34,7 @@ python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 ```
 
-Dependencies are NumPy, SciPy, and pydicom.
+Dependencies are NumPy, SciPy, spydcmtk, and ngawari. DICOM series are read and written with spydcmtk.
 
 ## Run
 
@@ -81,7 +81,7 @@ corrected = volume * soft_tissue_peak / soft_tissue_field
 
 Non-positive voxels stay zero. Set `normalize=True` to put soft tissue at 1 instead of `soft_tissue_peak`.
 
-DICOM directories are handled by `zte_bias.dicom_io.load_series` and `correct_series`.
+DICOM directories are handled by `zte_bias.dicom_io.load_series` and `correct_series`, using spydcmtk.
 
 ## Tests
 

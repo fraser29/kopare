@@ -5,7 +5,15 @@ Kōpare is Māori for "facial mask".
 
 ## Main role
 
-Mask external and internal air and invert MRI to generate pseudoCT DICOM images. 
+Mask external and internal air and invert MRI to generate pseudoCT DICOM images.
+
+kopare is the entry point. It runs three sibling projects in order:
+
+1. `zteBias` — histogram inverse-log bias correction
+2. `zteMask` — external air, internal air, and tissue (bone stays with tissue)
+3. `zte_sCT` — inverse-log pseudo-CT, with the skin ramp and optional smoothing
+
+The sinus detector in this repository is unchanged. When `Sinus_detection_method` is set, its voxels are added to the internal-air label before the pseudo-CT. DICOM IO uses spydcmtk. NIfTI IO uses `ngawari.fIO`. 
 
 ## Installation
 
@@ -29,7 +37,15 @@ kopare -h
 
 ## Parameters file
 
-Parameters live in `kopare/kopare_parameters.toml`. The file is TOML so each setting can have a comment: what it does, a sensible range, and the default. Pass another file with `-p`; `.toml` is preferred and `.json` is still accepted.
+Parameters live in `kopare/kopare_parameters.toml`. The `[zte_bias]`, `[ztemask]`, and `[zte_sct]` tables are the tuning for those stages. The sinus tables are the experimental detector. Pass another file with `-p`; `.toml` is preferred and `.json` is still accepted.
+
+```bash
+kopare -i /path/to/raw_zte -o /path/to/output
+kopare -i /path/to/raw_zte -o /path/to/output --stages mask,sct
+kopare -i /path/to/raw_zte -o /path/to/output --dry-run
+```
+
+Outputs land in `<output>/bias`, `<output>/mask`, and `<output>/sct`.
 
 ## Status
 

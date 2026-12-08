@@ -1,5 +1,5 @@
 numpy>=1.24
 scipy>=1.10
-nibabel>=5.0
-pydicom>=2.4
+spydcmtk>=1.2.27
+ngawari>=0.1.21
 matplotlib>=3.7

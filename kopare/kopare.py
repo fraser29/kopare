@@ -6,16 +6,12 @@ import argparse
 import logging
 from ngawari import fIO
 from ngawari import vtkfilters
-import vtk
-from spydcmtk import spydcm
 import sys
 from pathlib import Path
 from typing import Any
 import numpy as np
 import datetime
-from scipy.ndimage import gaussian_filter
 
-from kopare import kopare_utils
 from kopare.sinus_detection import segment_sinus_and_airways
 
 # =========================================================================================
@@ -67,213 +63,55 @@ class kopare_main:
         else:
             self.logger.setLevel(logging.INFO)
 
-        self.write_intermediate_files = self.parameters["Write_intermediate_files"]
-        self.dcmSeries = None
-        self.image_array_original = None
-        self.patient_matrix = None
+        self.write_intermediate_files = self.parameters.get("Write_intermediate_files", False)
+        self.patient_meta = None
+        self.image_array_latest = None
+        self.dry_run = False
+        self.stages_arg = None
+        self.plots_arg = None
         self.logger.info(f"Kopare main initialised with input directory: {self.input_directory}")
         self.start_time = datetime.datetime.now()
-
-
-    # ----------------------------------------------------------------------------------------
-    # Input processing
-    # ----------------------------------------------------------------------------------------
-    def _process_input_directory(self) -> None:
-        """Process the input directory."""
-        start_time = datetime.datetime.now()
-        if not self.input_directory:
-            self.logger.error("No input files found to process.")
-            return None
-        self.logger.info("Processing input directory: %s", self.input_directory)
-        try:
-            self.dcmSeries = spydcm.dcmTK.DicomSeries.setFromDirectory(self.input_directory, HIDE_PROGRESSBAR=not self.verbose)
-        except ValueError:
-            raise ValueError(f"ERROR: More than one DICOM series found in input directory: {self.input_directory}")
-        self.logger.info("Found %d DICOMs", len(self.dcmSeries))
-        self.image_array_original, self.patient_meta = self.dcmSeries.getPixelDataAsNumpy()
-        arr_shape = self.image_array_original.shape
-        if arr_shape[3] != 1:
-            raise ValueError(f"ERROR: More than one volume data found in input directory: {self.input_directory}")
-        self.image_array_original = self.image_array_original[:,:,:,0]
-        self.image_array_latest = self.image_array_original
-        delta = datetime.datetime.now() - start_time
-        self.logger.info(f"--- Input directory processed in {delta.total_seconds()} seconds")
 
     # ----------------------------------------------------------------------------------------
     # Main processing
     # ----------------------------------------------------------------------------------------
     def run(self) -> int:
-        """Run the processing pipeline."""
+        """Run bias correction, masking, and pseudo-CT from the zte projects."""
+        from kopare.pipeline import ParameterError, PipelineError, run_pipeline
+
         self.logger.info("Starting processing")
         self.start_time = datetime.datetime.now()
         self.logger.info("Input directory: %s", self.input_directory)
         self.logger.info("Output directory: %s", self.output_dir)
         self.logger.info("Loaded %d parameter entries", len(self.parameters))
+        try:
+            code = run_pipeline(self)
+        except (ParameterError, PipelineError, FileNotFoundError, ValueError) as exc:
+            self.logger.error("%s", exc)
+            return 1
+        delta = datetime.datetime.now() - self.start_time
+        self.logger.info("Finished in %.1f seconds", delta.total_seconds())
+        return code
 
-        self._process_input_directory()
-        
-        # # Set up parameters
-        # medFilterSize = self.parameters["Median_filter_size"]
+    def fold_sinus_into_mask(self, volume, labels: np.ndarray) -> np.ndarray:
+        """Label sinus-detector hits as internal air on a zteMask volume.
 
-        self._write_intermediate_files(f"imageData_original")
-
-        ## DATA PREPARATION STEPS
-        self._bias_field_correction()
-        # self._denoise()
-        # self._median_filter()
-        # self._gaussian_smooth()
-
-        ## EXTERNAL AIR, THEN INTERNAL AIR. Bone must stay out of both masks.
-        spacing_mm = self._spacing_mm()
-        self.logger.info("Voxel spacing (mm, array axis order): %s", tuple(round(s, 4) for s in spacing_mm))
-        image_mask_external = kopare_utils.mask_external_air(
-            image_array=self.image_array_latest,
-            spacing_mm=spacing_mm,
-            tissue_fraction=self.parameters.get("ExternalAir_tissue_fraction", 0.45),
-            closing_mm=self.parameters.get("ExternalAir_closing_mm", 5.0),
-            boundary_band_mm=self.parameters.get("ExternalAir_boundary_band_mm", 1.5),
-            rim_mm=self.parameters.get("ExternalAir_rim_mm", 1.2),
-            rim_fraction=self.parameters.get("ExternalAir_rim_fraction", 0.78),
-        )
-        self._write_intermediate_files(f"mask_external_air", image_mask_external)
-
-        if self.parameters.get("InternalAir_enabled", True):
-            internal_air_mask = kopare_utils.mask_internal_air(
-                self.image_array_latest,
-                image_mask_external,
-                spacing_mm=spacing_mm,
-                opening_mm=self.parameters.get("InternalAir_opening_mm", 2.0),
-            )
-        else:
-            internal_air_mask = np.zeros(image_mask_external.shape, dtype=np.int16)
-        self._write_intermediate_files(f"mask_internal_air", internal_air_mask)
-
-        ## Optional experimental sinus method. Body mask is the complement of external air.
-        sinus_and_airways_mask = self._sinus_and_airways_detection(image_mask_external)
-
-        mask_all = (
-            (image_mask_external > 0.5)
-            | (internal_air_mask > 0.5)
-            | (sinus_and_airways_mask > 0.5)
-        ).astype(np.float32)
-
-        ## INVERSION AND MASKING
-        # Percentiles ignore air, then air is set to zero. Including air would
-        # pin the bright end of the scale and leave bone gray.
-        self.image_array_latest = kopare_utils.signalLogInverse(self.image_array_latest)
-        self._write_intermediate_files(f"imageData_inv")
-        self.image_array_latest = kopare_utils.contrastStretch_percentile(
-            self.image_array_latest,
-            pmin=self.parameters.get("Contrast_pmin", 5),
-            pmax=self.parameters.get("Contrast_pmax", 99),
-            air_mask=mask_all,
-            tissue_percentile=self.parameters.get("Contrast_tissue_percentile", 75),
-            tissue_out=tuple(self.parameters.get("Contrast_tissue_out", [700, 2400])),
-            bone_out=self.parameters.get("Contrast_bone_out", 8000),
-        )
-        self._write_intermediate_files(f"imageData_inv_contrast_stretched")
-        self.image_array_latest[mask_all > 0.5] = 0
-        self._write_intermediate_files(f"imageData_inv_masked")
-
-        # Feather the external boundary only. Internal air often borders bone,
-        # and feathering that border would darken the cortex.
-        self.image_array_latest = kopare_utils.smooth_at_mask_edge(
-            self.image_array_latest,
-            image_mask_external,
-            n_iterations=self.parameters["EdgeSmoothing_nIterations"],
-        )
-        self._write_intermediate_files(f"imageData_edge_smoothed")
-        self._gaussian_smooth()
-        self.image_array_latest[mask_all > 0.5] = 0
-        self._write_intermediate_files(f"imageData_edge_smoothed_masked")
-
-        ## WRITE PSEUDOCT DICOMS
-        self.dcmSeries.sortBySlice_InstanceNumber()
-        tagUpdateDict={"SeriesNumber": int(self.dcmSeries.getTag("SeriesNumber"))*1000, "SeriesDescription": [0x0008103e, "LO", "Kopare PseudoCT"]}
-        image_masked_s = self._build_image_data()
-        dcmDirOut = spydcm.dcmTK.writeVTIToDicoms(image_masked_s, 
-                                                    self.dcmSeries[0], 
-                                                    outputDir=self.output_dir, 
-                                                    tagUpdateDict=tagUpdateDict)
-        self.logger.info(f"Written {dcmDirOut}")
-
-        return 0
-
-
-    def _denoise(self):
-        start_time = datetime.datetime.now()
-        if self.parameters["Denoising_alpha"] > 0:
-            A_DN = kopare_utils.denoise3DA(self.image_array_latest, self.parameters["Denoising_alpha"], self.parameters["Denoising_patch_size"], self.parameters["Denoising_patch_distance"])
-            self.image_array_latest = A_DN
-            self._write_intermediate_files(f"imageData_denoised")
-            delta = datetime.datetime.now() - start_time
-            self.logger.info(f"--- Denoising performed in {delta.total_seconds()} seconds")
-        else:
-            self.logger.warning("Denoising not performed as Denoising_alpha is 0")
-
-
-    def _gaussian_smooth(self):
-        start_time = datetime.datetime.now()
-        if self.parameters["Gaussian_smoothing_sigma"] > 0:
-            self.image_array_latest = gaussian_filter(self.image_array_latest.astype(float), sigma=self.parameters["Gaussian_smoothing_sigma"])
-            self._write_intermediate_files(f"imageData_smoothed")
-            delta = datetime.datetime.now() - start_time
-            self.logger.info(f"--- Gaussian smoothing performed in {delta.total_seconds()} seconds")
-        else:
-            self.logger.warning("Gaussian smoothing not performed as Gaussian_smoothing_sigma is 0")
-
-    # def _median_filter(self):
-    #     start_time = datetime.datetime.now()
-    #     if self.parameters["Median_filter_size"] > 0:
-    #         imageData_median = vtkfilters.filterVtiMedian(vtiObj=self.latest_imageData, filterKernalSize=self.parameters["Median_filter_size"])
-    #         self._write_intermediate_files(imageData_median, f"imageData_median")
-    #         self.latest_imageData = imageData_median
-    #         delta = datetime.datetime.now() - start_time
-    #         self.logger.info(f"--- Median filtering performed in {delta.total_seconds()} seconds")
-    #     else:
-    #         self.logger.warning("Median filtering not performed as Median_filter_size is 0")
-
-
-    def _bias_field_correction(self):
+        The detector itself is unchanged. It still sees the image in
+        (column, row, slice) order, with 1 on external air. Voxels it marks
+        inside the head become zteMask label 1 so the pseudo-CT treats them
+        as internal air.
         """
-        Bias field correction using SimpleITK or scipy.ndimage.gaussian_filter.
-
-        - Both of these algorithms are slow. 
-        - scipy method is probably better but leaves some noise at tissue edges.
-
-        """
-        start_time = datetime.datetime.now()
-        method = self.parameters.get("BiasFieldCorrection_method", None)
-        parameters = self.parameters.get("BiasFieldCorrection_parameters", {})
-        if method is not None:
-            if method == "scipy":
-                image_array_BC, _, _ = kopare_utils.bias_correct_3d(self.image_array_original, 
-                                                                    sigma=parameters.get("BC_sigma", [30, 30, 30]),
-                                                                    iterations=parameters.get("BC_iterations", 5))
-                self.image_array_latest = image_array_BC
-            elif method == "SimpleITK":
-                imageData_BC = kopare_utils.biasFieldCorrection(self._build_image_data(), 
-                                                                PixelData, 
-                                                                parameters.get("BC_Number_of_fitting_levels", 4), 
-                                                                parameters.get("BC_Maximum_number_of_iterations", 50), 
-                                                                parameters.get("BC_Shrink_factor", [2, 2, 2]))
-                self.image_array_latest = self._image_data_to_array(imageData_BC)
-            self._write_intermediate_files(f"imageData_BC")
-            delta = datetime.datetime.now() - start_time
-            self.logger.info(f"--- Bias field correction performed in {delta.total_seconds()} seconds")
-        else:
-            self.logger.warning("Bias field correction not performed as BC_Number_of_fitting_levels is 0")
-
-    def _spacing_mm(self) -> tuple[float, float, float]:
-        """Voxel spacing in millimetres, in array axis order.
-
-        PatientMeta stores spacing in metres as (row, column, slice). The pixel
-        array is (column, row, slice), so the first two axes are swapped.
-        In-plane pixels are square on the scanners this is aimed at, but the
-        swap keeps non-square pixels honest.
-        """
-        row_mm, col_mm, slice_mm = (float(s) * 1000.0 for s in self.patient_meta.Spacing)
-        return (col_mm, row_mm, slice_mm)
+        image_cr = np.transpose(volume.data, (2, 1, 0))
+        external = np.transpose(np.asarray(labels) == 0, (2, 1, 0)).astype(np.int16)
+        self.image_array_latest = image_cr
+        if self.write_intermediate_files and getattr(volume, "patient_meta", None) is not None:
+            self.patient_meta = volume.patient_meta
+        sinus = self._sinus_and_airways_detection(external)
+        if not np.any(np.asarray(sinus) > 0.5):
+            return labels
+        labels_cr = np.transpose(labels, (2, 1, 0)).copy()
+        labels_cr[(np.asarray(sinus) > 0.5) & (labels_cr != 0)] = 1
+        return np.transpose(labels_cr, (2, 1, 0)).astype(labels.dtype, copy=False)
 
     def _sinus_and_airways_detection(self, image_mask_external: np.ndarray):        
         start_time = datetime.datetime.now()
@@ -295,7 +133,7 @@ class kopare_main:
             self.logger.warning("Sinus and airways detection not performed. Detection method unknown: %s", method)
         return sinus_and_airways_mask
 
-    def _build_image_data(self, image_array: np.ndarray=None):
+    def _build_image_data(self, image_array: np.ndarray | None = None):
         imageDataD = vtkfilters.buildRawImageData(self.patient_meta.Dimensions, 
                                                     self.patient_meta.Spacing, 
                                                     self.patient_meta.Origin)
@@ -303,9 +141,6 @@ class kopare_main:
             image_array = self.image_array_latest
         vtkfilters.setArrayFromNumpy(imageDataD, image_array, PixelData, IS_3D=True, SET_SCALAR=True)
         return imageDataD
-
-    def _image_data_to_array(self, image_data):
-        return vtkfilters.getArrayAsNumpy(image_data, PixelData, RETURN_3D=True)
 
     def _write_intermediate_files(self, output_prefix: str, image_array: np.ndarray | None = None) -> None:
         """Write intermediate files to output directory."""
@@ -406,8 +241,12 @@ def main(argv: list[str] | None = None) -> int:
     app = kopare_main(
         input_directory=input_directory,
         output_dir=output_dir,
-        parameters=parameters
+        parameters=parameters,
+        verbose=args.verbose,
     )
+    app.dry_run = args.dry_run
+    app.stages_arg = args.stages
+    app.plots_arg = args.plots
     return app.run()
 
 
@@ -422,13 +261,26 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="kopare",
         description=(
-            "Process input DICOM files (in input directory) using "
-            "parameters from a TOML file and write results to an output directory."
+            "Bias-correct a ZTE series, mask external and internal air, and write "
+            "a pseudo-CT. The stages are zteBias, zteMask, and zte_sCT. "
+            "Parameters come from a TOML file."
         ),
     )
     parser.add_argument("-i", "--input-dir", type=Path, required=True, help="Directory containing input DICOM files.")
     parser.add_argument("-p", "--parameter-file", type=Path, default=DEFAULT_PARAMETER_FILE, help=f"Path to TOML parameter file (default: {DEFAULT_PARAMETER_FILE}). JSON is also accepted.")
-    parser.add_argument("-o", "--output-dir", type=Path, default=None, help="Output directory. Defaults to '<input_dir>_output'.")
+    parser.add_argument("-o", "--output-dir", type=Path, default=None, help="Output directory. Defaults to the parent of the input directory.")
+    parser.add_argument(
+        "--stages",
+        default=None,
+        help="Comma-separated subset to run: bias,mask,sct. Overrides the parameter file.",
+    )
+    parser.add_argument(
+        "--plots",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Write zteMask and zte_sCT figures. Overrides the parameter file.",
+    )
+    parser.add_argument("--dry-run", action="store_true", help="Print the stage plan and do not run it.")
     parser.add_argument("-v", "--verbose", action="store_true", help="Enable verbose (debug) logging.")
     return parser.parse_args(argv)
 

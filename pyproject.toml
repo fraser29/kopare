@@ -4,9 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kopare"
-version = "0.1.1"
+version = "0.2.0"
 description = "Mask MRI data."
 readme = "README.md"
+license = { file = "LICENSE" }
 requires-python = ">=3.9"
 authors = [
     {name = "Fraser M. Callaghan", email = "callaghan.fm@gmail.com"}
@@ -20,6 +21,8 @@ dependencies = [
     "spydcmtk>=1.2.27",
     "ngawari>=0.1.21",
     "scikit-image>=0.25.0",
+    "scipy>=1.10",
+    "matplotlib>=3.7",
     "SimpleITK>=2.5.3",
     "PyWavelets>=1.8.0",
     "tomli>=1.2.0; python_version < '3.11'",
@@ -27,16 +30,19 @@ dependencies = [
 
 [tool.setuptools.package-data]
 kopare = ["*.toml"]
-license = { file = "LICENSE" }
 
 [project.scripts]
 kopare = "kopare.kopare:main"
 
-[tool.setuptools.packages.find]
-exclude = ["tests", "*.tests", "*.tests.*", "tests.*"]
-
 [tool.setuptools]
-include-package-data = true 
+packages = ["kopare", "zte_bias", "ztemask", "zte_sct"]
+include-package-data = true
+
+[tool.setuptools.package-dir]
+kopare = "kopare"
+zte_bias = "zteBias/zte_bias"
+ztemask = "zteMask/ztemask"
+zte_sct = "zte_sCT/zte_sct" 
 
 [project.urls]
 Homepage = "https://github.com/fraser29/kopare"

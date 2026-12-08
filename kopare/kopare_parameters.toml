@@ -1,166 +1,66 @@
 # Kopare parameters.
+# Bias correction, air masking, and the pseudo-CT come from zteBias, zteMask,
+# and zte_sCT. Sinus detection is the experimental detector in this project.
 # Ranges are what is sensible for a head ZTE volume.
-#  Defaults are the values shipped in this file.
+# Defaults are the values shipped in this file.
 
-# Write the working volumes (bias-corrected image, masks, inverted image) under
-# <output>/kopare_working, in Output_format.
+# Write the sinus mask under <output>/kopare_working when a sinus method is set.
 # Range: true or false. Default: true.
 Write_intermediate_files = true
 
-# Reserved. Not read by the current pipeline.
-# Intended for intermediate files written in true patient orientation.
-# Range: true or false. Default: true.
-Write_true_orientation_image_data = true
-
-# Reserved. Not read by the current pipeline.
-# Intended scale applied to spacing when converting millimetres to metres.
-# Range: 1–1000. Default: 1000.
-Scale = 1000
-
-# Reserved. The median filter is not called by the current pipeline.
-# 0 would mean "do not filter". An odd size is the kernel width in voxels.
-# Range: 0, or an odd integer 3–7. Default: 0.
-Median_filter_size = 0
-
-# Format of the intermediate working volumes. The pseudoCT itself is DICOM.
-# Range: "vti", "mha", "nii", "nii.gz". Default: "vti".
-Output_format = "vti"
-
-# Non-local-means denoising strength, as a multiple of the estimated noise.
-# 0 turns denoising off. The denoise step is not called by the current pipeline.
-# Range: 0 (off), or 0.5–2 when enabled. Default: 0.
-Denoising_alpha = 0
-
-# Denoising patch size in voxels. Only used when Denoising_alpha > 0.
-# Range: odd integer 5–13. Default: 9.
-Denoising_patch_size = 9
-
-# Search radius, in voxels, for similar patches. Only used when Denoising_alpha > 0.
-# Range: odd integer 3–11. Default: 5.
-Denoising_patch_distance = 5
-
-# Gaussian smooth applied after the air mask is burned in, in voxels.
-# 0 skips it. A small value softens the skin edge; larger values blur bone.
-# Range: 0–1.5. Default: 0.
-Gaussian_smoothing_sigma = 0
-
-# Reserved. Not read by the current Gaussian step, which uses sigma only.
-# Range: 1–3. Default: 1.5.
-Gaussian_smoothing_radius_factor = 1.5
-
-# Thickness, in voxels, of the band of skin feathered down toward air.
-# 0 leaves a hard edge. More than about 4 starts to darken superficial bone.
-# Range: 0–4. Default: 2.
-EdgeSmoothing_nIterations = 2
-
-# Where the soft-tissue barrier sits between air (0) and the soft-tissue peak (1).
-# Higher values pull the mask through more of the partial-volume ramp. Too high
-# and the flood can cross thin skin into bone.
-# Range: 0.35–0.60. Default: 0.45.
-ExternalAir_tissue_fraction = 0.45
-
-# Closing radius, in millimetres, used to seal nostrils, lips, and the ear canal
-# before the air flood. Larger values also fill genuine concavities (under the
-# chin, around the ear) and leave that air unmasked.
-# Range: 3–8. Default: 5.
-ExternalAir_closing_mm = 5.0
-
-# How far inside the sealed surface, in millimetres, the full-resolution air
-# threshold may still claim voxels. Cleans a blocky coarse mask without
-# walking into the head.
-# Range: 0.5–3. Default: 1.5.
-ExternalAir_boundary_band_mm = 1.5
-
-# Extra shell, in millimetres, of partial-volume skin added to the air mask so
-# the skin edge does not invert into a bright line. Bone is darker than this
-# shell and is not included. 0 disables it.
-# Range: 0–2. Default: 1.2.
-ExternalAir_rim_mm = 1.2
-
-# Upper intensity of that shell, as a fraction of the way from air to the
-# soft-tissue peak. Must stay above ExternalAir_tissue_fraction. Higher values
-# shave more skin and can nick thin soft tissue over superficial bone.
-# Range: 0.60–0.85. Default: 0.78.
-ExternalAir_rim_fraction = 0.78
-
-# Also mask thick internal air (sinuses, oral and pharyngeal airway).
-# Thin cortical bone is excluded by the opening below. Turn off if a case
-# shows bone inside the internal mask.
-# Range: true or false. Default: true.
-InternalAir_enabled = true
-
-# Opening radius, in millimetres, for the internal-air mask. Dark structures
-# thinner than this (cortical bone) are dropped. Larger values also drop
-# small air cells, which then stay bright after inversion.
-# Range: 1–3. Default: 2.
-InternalAir_opening_mm = 2.0
-
-# Low percentile of non-air inverted voxels, mapped to the bottom of the
-# soft-tissue gray range. Lower values keep more of the dark tail in the
-# tissue window.
-# Range: 1–15. Default: 5.
-Contrast_pmin = 5
-
-# Percentile treated as the top of soft tissue and the start of bone.
-# Must be greater than Contrast_pmin and less than Contrast_pmax.
-# Range: 60–90. Default: 75.
-Contrast_tissue_percentile = 75
-
-# High percentile of non-air inverted voxels, mapped to Contrast_bone_out.
-# Lower values make more of the bone tail pure white.
-# Range: 95–99.5. Default: 99.
-Contrast_pmax = 99
-
-# Output gray levels for [bottom of soft tissue, top of soft tissue].
-# Air is 0. Bone continues from the second value up to Contrast_bone_out.
-# Range: first 200–1500, second 1500–4000, and first < second. Default: [700, 2400].
-Contrast_tissue_out = [700, 2400]
-
-# Output gray level for bone at Contrast_pmax. Must fit in a signed 16-bit
-# DICOM pixel (at most 32767) and should be well above Contrast_tissue_out.
-# Range: 4000–12000. Default: 8000.
-Contrast_bone_out = 8000
-
-# Bias-field correction. "scipy" is the multiplicative Gaussian method and is
-# the one to use. "SimpleITK" runs N4 and reads the BC_Number / BC_Maximum /
-# BC_Shrink keys below. Both are slow on a full-resolution head.
-# Range: "scipy" or "SimpleITK". Default: "scipy".
-BiasFieldCorrection_method = "scipy"
-
-# Experimental sinus/airway detector, run in addition to InternalAir_enabled.
-# Leave empty to skip it. The built-in internal-air mask is the one that
-# protects bone. These methods are easier to over-segment cortex.
+# Experimental sinus/airway detector, run inside the mask stage and added to
+# the internal-air label. Leave empty to skip it. The zteMask internal-air
+# class is the one the pseudo-CT uses when this is off.
 # Range: "" (off), "persistent_dark_after_smoothing",
 # "threshold_external_reference", "thick_region_filter". Default: "".
 Sinus_detection_method = ""
 
-[BiasFieldCorrection_parameters]
-# Voxel sigmas [axis0, axis1, axis2] for the scipy method. Should be wider
-# than anatomy and narrower than the coil bias. 30 voxels is about 9 mm at
-# 0.3 mm resolution. Larger is smoother and much slower.
-# Range: each value 10–60. Default: [30, 30, 30].
-BC_sigma = [30, 30, 30]
+# Format of that working volume.
+# Range: "vti", "mha", "nii", "nii.gz". Default: "vti".
+Output_format = "vti"
 
-# Iterations of the scipy correction. Each pass is a pair of large blurs.
-# Range: 2–8. Default: 5.
-BC_iterations = 5
+# Histogram and overlay figures from zteMask and zte_sCT.
+# Range: true or false. Default: false.
+plots = false
 
-# Reserved. Not read by the scipy or SimpleITK path.
-# Range: 2–4. Default: 3.
-BC_subsample_factor = 3
+[stages]
+# Skip a stage by setting it false. A skipped bias stage sends the input
+# directory straight to zteMask. A skipped mask stage expects
+# <output>/mask/mask.nii.gz to exist already.
+bias = true
+mask = true
+sct = true
 
-# SimpleITK N4 only. Number of resolution levels.
-# Range: 2–6. Default: 4.
-BC_Number_of_fitting_levels = 4
+[zte_bias]
+# Histogram inverse-log bias correction (Wiesinger et al., MRM 2016).
+# Output is a DICOM series under <output>/bias.
+# Omit series_number to keep the source series number + 10000.
+sigma_mm = 6.0
+levels = [1, 2, 4, 8, 16]
+nbins = 32
+nmin = 80
+factor = 2.5
+normalize = false
 
-# SimpleITK N4 only. Iterations at each fitting level.
-# Range: 20–200. Default: 150.
-BC_Maximum_number_of_iterations = 150
+[ztemask]
+# Three labels: 0 external air, 1 internal air, 2 tissue (bone included).
+# Output is <output>/mask/mask.nii.gz.
+# Omit t_air to keep the histogram elbow, as a fraction of the soft-tissue peak.
+min_internal_mm3 = 2.0
+save_volume = false
 
-# SimpleITK N4 only. Integer shrink applied on every axis before fitting.
-# Larger is faster and less faithful to fine bias.
-# Range: 2–6. Default: 4.
-BC_Shrink_factor = 4
+[zte_sct]
+# Inverse-log pseudo-CT written as an MR series. Display units, not Hounsfield.
+# Output is <output>/sct.
+external_mm = 8.0
+internal_mm = 2.0
+bone_value = 1000.0
+bone_cap = 1.5
+bone_percentile = 2.0
+interior_mm = 8.0
+# Gaussian sigma in millimetres on the finished volume. 0 skips it.
+smooth_mm = 0.35
+series_description = "Kopare PseudoCT"
 
 # Dark in the raw image and still dark after a wide Gaussian. Thin bone
 # disappears in the smooth image; bulky air does not.

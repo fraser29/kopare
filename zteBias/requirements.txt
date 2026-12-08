@@ -1,3 +1,4 @@
 numpy>=1.21
 scipy>=1.7
-pydicom>=2.3
+spydcmtk>=1.2.27
+ngawari>=0.1.21

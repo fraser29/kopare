@@ -1,37 +1,36 @@
-"""Read and write a ZTE series as a stack of single-frame MR DICOM slices."""
+"""Read and write a ZTE series as a stack of single-frame MR DICOM slices.
+
+Series are loaded and saved with spydcmtk. The volume handed to the bias
+correction is shaped ``(slice, row, column)``, which is the stack order
+spydcmtk builds, transposed from its ``(column, row, slice)`` array.
+"""
 
 from __future__ import annotations
 
 from pathlib import Path
 
 import numpy as np
-import pydicom
-from pydicom.uid import ExplicitVRLittleEndian, generate_uid
+from pydicom.uid import generate_uid
+from ztemask.io_dicom import load_dicom_volume, prepare_derived_dataset, write_dicom_slices
 
 from .correct import BiasCorrectionResult, correct_zte_bias
 
 
-def load_series(directory: str | Path) -> tuple[np.ndarray, list[pydicom.Dataset], tuple[float, float, float]]:
-    """Load every ``*.dcm`` in ``directory`` sorted along the slice normal.
+def load_series(directory: str | Path) -> tuple[np.ndarray, list, tuple[float, float, float]]:
+    """Load one series with spydcmtk.
 
-    Returns the float volume shaped ``(slice, row, column)``, the datasets in
-    that order, and voxel spacing in millimetres ``(slice, row, column)``.
+    Returns the float volume shaped ``(slice, row, column)`` in stored pixel
+    units (rescale slope is not applied), the datasets in that order, and
+    voxel spacing in millimetres ``(slice, row, column)``.
     """
-    folder = Path(directory)
-    paths = sorted(folder.glob("*.dcm"))
-    if not paths:
-        raise FileNotFoundError(f"no DICOM files in {folder}")
-    datasets = [pydicom.dcmread(str(path)) for path in paths]
-    _check_stackable(datasets)
-    order = _slice_order(datasets)
-    datasets = [datasets[index] for index in order]
-    volume = np.stack([ds.pixel_array.astype(np.float32) for ds in datasets], axis=0)
-    spacing = _spacing(datasets)
+    volume, datasets, spacing, _affine, _patient_meta, _metadata = load_dicom_volume(
+        directory, apply_rescale=False
+    )
     return volume, datasets, spacing
 
 
 def save_series(
-    datasets: list[pydicom.Dataset],
+    datasets: list,
     result: BiasCorrectionResult,
     directory: str | Path,
     *,
@@ -49,8 +48,6 @@ def save_series(
     """
     if len(datasets) != result.image.shape[0]:
         raise ValueError("dataset count does not match the corrected volume")
-    folder = Path(directory)
-    folder.mkdir(parents=True, exist_ok=True)
     slope = (1.0 / store_scale) if normalize else None
     stored = _store_pixels(result.image, store_scale if normalize else 1.0)
     source_number = int(getattr(datasets[0], "SeriesNumber", 0) or 0)
@@ -67,33 +64,23 @@ def save_series(
         "(Wiesinger et al., MRM 2016). "
         f"Source series {source_number}. Soft-tissue peak {result.soft_tissue_peak:.4g}."
     )
+    derived = []
     for index, (source, pixels) in enumerate(zip(datasets, stored), start=1):
-        ds = source.copy()
-        _replace_pixels(ds, pixels)
-        ds.SeriesInstanceUID = series_uid
-        ds.SOPInstanceUID = generate_uid()
-        ds.file_meta.MediaStorageSOPInstanceUID = ds.SOPInstanceUID
-        ds.file_meta.TransferSyntaxUID = ExplicitVRLittleEndian
-        ds.is_little_endian = True
-        ds.is_implicit_VR = False
-        ds.SeriesNumber = number
-        ds.SeriesDescription = description
-        ds.ImageType = ["DERIVED", "SECONDARY", "OTHER"]
-        ds.ImageComments = comment[:1024]
-        ds.WindowCenter = window_center
-        ds.WindowWidth = window_width
-        ds.SmallestImagePixelValue = int(pixels.min())
-        ds.LargestImagePixelValue = int(pixels.max())
+        dataset = prepare_derived_dataset(source, pixels, series_uid=series_uid, instance=index)
+        dataset.SeriesNumber = number
+        dataset.SeriesDescription = description
+        dataset.ImageType = ["DERIVED", "SECONDARY", "OTHER"]
+        dataset.ImageComments = comment[:1024]
+        dataset.WindowCenter = window_center
+        dataset.WindowWidth = window_width
         if slope is None:
-            if "RescaleSlope" in ds:
-                ds.RescaleSlope = 1.0
-                ds.RescaleIntercept = 0.0
+            dataset.RescaleSlope = 1.0
+            dataset.RescaleIntercept = 0.0
         else:
-            ds.RescaleSlope = slope
-            ds.RescaleIntercept = 0.0
-        filename = folder / f"IM-{number:05d}-{index:05d}.dcm"
-        ds.save_as(str(filename), write_like_original=False)
-    return folder
+            dataset.RescaleSlope = slope
+            dataset.RescaleIntercept = 0.0
+        derived.append(dataset)
+    return write_dicom_slices(derived, directory)
 
 
 def correct_series(
@@ -141,47 +128,3 @@ def _store_pixels(image: np.ndarray, scale: float) -> np.ndarray:
     if scaled.min() < np.iinfo(np.int16).min or scaled.max() > np.iinfo(np.int16).max:
         raise ValueError("corrected intensities do not fit in 16-bit signed pixels")
     return scaled.astype(np.int16)
-
-
-def _replace_pixels(ds: pydicom.Dataset, pixels: np.ndarray) -> None:
-    ds.Rows, ds.Columns = pixels.shape
-    ds.BitsAllocated = 16
-    ds.BitsStored = 16
-    ds.HighBit = 15
-    ds.PixelRepresentation = 1
-    ds.SamplesPerPixel = 1
-    ds.PhotometricInterpretation = "MONOCHROME2"
-    ds.PixelData = pixels.tobytes()
-
-
-def _check_stackable(datasets: list[pydicom.Dataset]) -> None:
-    shape = (int(datasets[0].Rows), int(datasets[0].Columns))
-    for ds in datasets[1:]:
-        if (int(ds.Rows), int(ds.Columns)) != shape:
-            raise ValueError("all slices in a series must have the same rows and columns")
-
-
-def _slice_order(datasets: list[pydicom.Dataset]) -> np.ndarray:
-    orientation = np.asarray(datasets[0].ImageOrientationPatient, dtype=np.float64)
-    normal = np.cross(orientation[:3], orientation[3:])
-    positions = np.asarray([ds.ImagePositionPatient for ds in datasets], dtype=np.float64)
-    return np.argsort(positions @ normal)
-
-
-def _spacing(datasets: list[pydicom.Dataset]) -> tuple[float, float, float]:
-    row_spacing, col_spacing = (float(v) for v in datasets[0].PixelSpacing)
-    if len(datasets) == 1:
-        slice_spacing = float(getattr(datasets[0], "SliceThickness", row_spacing))
-        return slice_spacing, row_spacing, col_spacing
-    orientation = np.asarray(datasets[0].ImageOrientationPatient, dtype=np.float64)
-    normal = np.cross(orientation[:3], orientation[3:])
-    norm = np.linalg.norm(normal)
-    if norm == 0:
-        raise ValueError("slice orientation is degenerate")
-    normal = normal / norm
-    positions = np.asarray([ds.ImagePositionPatient for ds in datasets], dtype=np.float64)
-    steps = np.diff(positions @ normal)
-    slice_spacing = float(np.median(np.abs(steps)))
-    if slice_spacing <= 0:
-        raise ValueError("could not determine slice spacing")
-    return slice_spacing, row_spacing, col_spacing
