@@ -19,6 +19,11 @@ Med 2016;75:107-114 ("Zero TE MR bone imaging in the head"):
 5. Divide the original image by the smoothed field. Soft tissue is left at
    the global soft-tissue peak (or at 1 when ``normalize`` is set). Bone and
    air stay dark because the field is smooth and multiplicative.
+
+The global reference is the mode of the bright lobe, above 0.4 of the 99.8th
+percentile. A background integer can be the tallest inverse-log bin on a body
+series; block updates still use the inverse-log histogram, but only inside a
+factor of that bright-lobe reference.
 """
 
 from __future__ import annotations
@@ -26,7 +31,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
-from scipy.ndimage import gaussian_filter
+from scipy.ndimage import gaussian_filter, gaussian_filter1d
 
 
 @dataclass
@@ -48,6 +53,9 @@ class BiasCorrectionResult:
     soft_tissue_field: np.ndarray
     soft_tissue_peak: float
     levels_updated: list[tuple[int, int]] = field(default_factory=list)
+    tissue_fraction: float = 1.0
+    nmin_used: int = 0
+    sigma_mm_used: float = 0.0
 
 
 def correct_zte_bias(
@@ -83,7 +91,9 @@ def correct_zte_bias(
         rejects the noise mode in air-dominated blocks.
     sigma_mm:
         Isotropic Gaussian low-pass of the bias field, in millimetres.
-        Large enough to remove the finest block edges.
+        Large enough to remove the finest block edges. This is the value
+        used when about half the volume is tissue. A sparser field of view
+        uses a tighter smooth.
     normalize:
         When True, soft tissue is scaled to 1. When False, soft tissue stays
         at the global inverse-log soft-tissue peak of the input.
@@ -106,6 +116,9 @@ def correct_zte_bias(
         raise ValueError("sigma_mm must be positive")
 
     soft_tissue_peak = _global_soft_tissue_peak(volume, nbins=max(nbins, 128))
+    levels_sorted, nmin, sigma_mm, tissue_fraction = _adapt_to_tissue_fraction(
+        volume, soft_tissue_peak, levels_sorted, nmin, sigma_mm
+    )
     field = np.full(volume.shape, np.float32(soft_tissue_peak), dtype=np.float32)
     y_lo = soft_tissue_peak / factor
     y_hi = soft_tissue_peak * factor
@@ -126,6 +139,9 @@ def correct_zte_bias(
         soft_tissue_field=smooth,
         soft_tissue_peak=float(soft_tissue_peak),
         levels_updated=updated,
+        tissue_fraction=tissue_fraction,
+        nmin_used=int(nmin),
+        sigma_mm_used=float(sigma_mm),
     )
 
 
@@ -192,19 +208,85 @@ def _inverse_log_mode(
 
 
 def _global_soft_tissue_peak(volume: np.ndarray, nbins: int) -> float:
+    """Soft-tissue scale from the bright lobe, not the background floor.
+
+    Magnitude ZTE often stores background as a single integer (commonly 1).
+    On a head series the soft-tissue bin still wins an inverse-log histogram.
+    On a body series the background integer can outvote it, and the bias
+    field then locks to that floor. The reference used here is the mode of
+    the upper part of a linear histogram, above 0.4 of the 99.8th percentile,
+    which is where soft tissue sits on both.
+    """
+    del nbins  # the bright-lobe histogram has its own binning
     positive = volume[volume > 0]
     if positive.size < 10:
         raise ValueError("volume has too little positive signal to estimate a soft-tissue peak")
-    y_lo = float(np.percentile(positive, 0.1))
-    y_hi = float(np.percentile(positive, 99.9))
+    hi = float(np.percentile(positive, 99.8))
+    lo = float(np.percentile(positive, 0.1))
+    if hi <= 0:
+        raise ValueError("volume intensities are not positive")
     # A flat image has no histogram span; the peak is the intensity itself.
-    if y_hi <= y_lo * (1.0 + 1.0e-3):
+    if hi <= lo * (1.0 + 1.0e-3):
         return float(np.median(positive))
-    y_lo = max(y_lo, y_hi / 1.0e3, 1.0e-6)
-    found = _inverse_log_mode(positive, nbins, y_lo, y_hi)
-    if found is None or found[0] <= 0:
-        raise ValueError("could not find a soft-tissue peak on the inverse-log histogram")
-    return found[0]
+
+    n_bins = 512
+    counts, edges = np.histogram(positive, bins=n_bins, range=(0.0, hi))
+    centers = 0.5 * (edges[:-1] + edges[1:])
+    sigma = max(2.0, 0.015 * n_bins)
+    smooth = gaussian_filter1d(counts.astype(np.float64), sigma=sigma)
+    search = centers >= 0.40 * hi
+    if not np.any(search) or float(smooth[search].max()) <= 0:
+        raise ValueError("could not find a soft-tissue peak on the bright lobe")
+    peak_index = np.flatnonzero(search)[int(np.argmax(smooth[search]))]
+    peak = float(centers[peak_index])
+    if peak <= 0:
+        raise ValueError("could not find a soft-tissue peak on the bright lobe")
+    return peak
+
+
+# A volume that is about half tissue (a head filling the coil) keeps the
+# requested grid, count floor, and smooth. Below that, the anatomy occupies
+# fewer blocks, so those three are tightened together.
+_TISSUE_REFERENCE = 0.5
+
+
+def _adapt_to_tissue_fraction(
+    volume: np.ndarray,
+    peak: float,
+    levels: tuple[int, ...],
+    nmin: int,
+    sigma_mm: float,
+) -> tuple[tuple[int, ...], int, float, float]:
+    """Tighten the grid, count floor, and smooth when tissue is a small share.
+
+    Tissue is every voxel at or above half the soft-tissue peak. The requested
+    parameters are the ones for a reference fraction of one half. For a
+    fraction ``f`` below that, the count floor is multiplied by ``f / 0.5``
+    and the smooth by its square root. The finest subdivision is doubled once
+    for each factor of two by which ``f`` falls short of one half, and only
+    while a block still has at least two voxels on the shortest axis.
+    """
+    if peak <= 0:
+        return levels, nmin, float(sigma_mm), 1.0
+    fraction = float(np.mean(volume >= np.float32(peak) * np.float32(0.5)))
+    bounded = float(np.clip(fraction, 0.05, 0.95))
+    shrink = min(1.0, bounded / _TISSUE_REFERENCE)
+    extra = int(np.round(np.log2(1.0 / shrink))) if shrink < 1.0 else 0
+    extra = min(max(extra, 0), 2)
+    finest = int(levels[-1])
+    cap = max(1, min(int(size) for size in volume.shape) // 2)
+    added: list[int] = []
+    for _ in range(extra):
+        nxt = finest * 2
+        if nxt > cap:
+            break
+        finest = nxt
+        added.append(finest)
+    if added:
+        levels = tuple(sorted(set(levels) | set(added)))
+    nmin_used = max(1, int(round(nmin * shrink)))
+    sigma_used = float(sigma_mm) * float(shrink ** 0.5)
+    return levels, nmin_used, sigma_used, fraction
 
 
 def _update_level(

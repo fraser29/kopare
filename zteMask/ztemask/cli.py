@@ -51,6 +51,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--t-air", type=float, default=None, help="Override the air/tissue threshold as a fraction of the soft-tissue peak.")
     parser.add_argument(
+        "--min-component-fraction",
+        type=float,
+        default=0.01,
+        help=(
+            "Drop a solid component smaller than this fraction of the largest "
+            "(default 0.01). Other body parts are kept."
+        ),
+    )
+    parser.add_argument(
         "--min-internal-mm3",
         type=float,
         default=2.0,
@@ -111,6 +120,7 @@ def run(argv: list[str] | None = None) -> int:
         volume.spacing,
         thresholds,
         air_fraction=args.t_air,
+        min_component_fraction=args.min_component_fraction,
         min_internal_mm3=args.min_internal_mm3,
     )
     for name, ml in result.volumes_ml.items():

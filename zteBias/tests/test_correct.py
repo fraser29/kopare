@@ -66,6 +66,45 @@ class BiasCorrectionTest(unittest.TestCase):
         result = correct_zte_bias(image, levels=(1, 2), sigma_mm=4.0, normalize=True)
         self.assertAlmostEqual(float(np.median(result.image)), 1.0, delta=0.05)
 
+    def test_background_floor_does_not_capture_the_peak(self):
+        # A body-sized background integer outvotes soft tissue on an
+        # inverse-log histogram of the whole volume. The bright lobe is the
+        # soft-tissue scale, and a smooth gain on that tissue is flattened.
+        z, y, x = np.mgrid[-1:1:32j, -1:1:40j, -1:1:40j]
+        body = (z * z) + (y * y) + (x * x) < 0.55
+        image = np.ones(z.shape, dtype=np.float32)
+        gain = (0.8 + 0.4 * (y + 1.0) / 2.0).astype(np.float32)
+        image[body] = 400.0 * gain[body]
+        result = correct_zte_bias(
+            image,
+            spacing=(1.0, 1.0, 1.0),
+            levels=(1, 2, 4),
+            sigma_mm=4.0,
+            nmin=20,
+        )
+        self.assertGreater(result.soft_tissue_peak, 300.0)
+        self.assertLess(result.soft_tissue_peak, 500.0)
+        self.assertGreater(float(result.soft_tissue_field[body].min()), 200.0)
+        corrected = result.image[body]
+        self.assertLess(float(corrected.std()), float(image[body].std()))
+        self.assertAlmostEqual(float(np.median(corrected)), 400.0, delta=40.0)
+
+    def test_sparse_tissue_refines_the_grid_and_a_full_volume_does_not(self):
+        filled = np.full((64, 64, 64), 40.0, dtype=np.float32)
+        full = correct_zte_bias(filled, spacing=(1.0, 1.0, 1.0), levels=(1, 2, 4, 8, 16), sigma_mm=6.0)
+        self.assertGreater(full.tissue_fraction, 0.5)
+        self.assertEqual(full.levels_updated[-1][0], 16)
+        self.assertEqual(full.nmin_used, 80)
+        self.assertAlmostEqual(full.sigma_mm_used, 6.0, delta=0.01)
+
+        sparse = np.ones((64, 64, 64), dtype=np.float32)
+        sparse[:, 24:40, 24:40] = 40.0
+        thin = correct_zte_bias(sparse, spacing=(1.0, 1.0, 1.0), levels=(1, 2, 4, 8, 16), sigma_mm=6.0, nmin=80)
+        self.assertLess(thin.tissue_fraction, 0.2)
+        self.assertEqual(thin.levels_updated[-1][0], 32)
+        self.assertLess(thin.nmin_used, 80)
+        self.assertLess(thin.sigma_mm_used, 6.0)
+
     def test_rejects_non_volume(self):
         with self.assertRaises(ValueError):
             correct_zte_bias(np.zeros((8, 8), dtype=np.float32))

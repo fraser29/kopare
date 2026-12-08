@@ -39,6 +39,7 @@ _BIAS_DEFAULTS = {
 }
 _MASK_DEFAULTS = {
     "t_air": None,
+    "min_component_fraction": 0.01,
     "min_internal_mm3": 2.0,
     "save_volume": False,
     "json": None,
@@ -190,6 +191,7 @@ def _run_mask(app, stage: dict) -> int:
         volume.spacing,
         thresholds,
         air_fraction=mask_cfg["t_air"],
+        min_component_fraction=mask_cfg["min_component_fraction"],
         min_internal_mm3=mask_cfg["min_internal_mm3"],
     )
     folded = app.fold_sinus_into_mask(volume, result.mask)
@@ -240,12 +242,22 @@ def _refresh_volumes(result, spacing) -> None:
 
 def _mask_options(argv: list[str]) -> dict:
     """Read the mask flags back out of the argv the plan already built."""
-    options = {"t_air": None, "min_internal_mm3": 2.0, "save_volume": False, "json": None, "plots": None}
+    options = {
+        "t_air": None,
+        "min_component_fraction": 0.01,
+        "min_internal_mm3": 2.0,
+        "save_volume": False,
+        "json": None,
+        "plots": None,
+    }
     index = 0
     while index < len(argv):
         flag = argv[index]
         if flag == "--t-air":
             options["t_air"] = float(argv[index + 1])
+            index += 2
+        elif flag == "--min-component-fraction":
+            options["min_component_fraction"] = float(argv[index + 1])
             index += 2
         elif flag == "--min-internal-mm3":
             options["min_internal_mm3"] = float(argv[index + 1])
@@ -295,6 +307,8 @@ def _mask_argv(config: dict, series: Path, mask_path: Path) -> list[str]:
         str(series),
         "--output",
         str(mask_path),
+        "--min-component-fraction",
+        _num(mask["min_component_fraction"]),
         "--min-internal-mm3",
         _num(mask["min_internal_mm3"]),
     ]
@@ -413,6 +427,7 @@ def _validate_section(section: dict, name: str) -> None:
     if name == "ztemask":
         if section["t_air"] is not None:
             _unit_fraction("ztemask.t_air", section["t_air"])
+        _unit_fraction("ztemask.min_component_fraction", section["min_component_fraction"])
         _non_negative("ztemask.min_internal_mm3", section["min_internal_mm3"])
         if not isinstance(section["save_volume"], bool):
             raise ParameterError("ztemask.save_volume must be true or false")

@@ -35,6 +35,9 @@ sct = true
 # Histogram inverse-log bias correction (Wiesinger et al., MRM 2016).
 # Output is a DICOM series under <output>/bias.
 # Omit series_number to keep the source series number + 10000.
+# Reference values for a volume that is about half tissue. A sparser field of
+# view refines the finest level and tightens nmin and sigma_mm from the
+# tissue fraction (voxels at or above half the soft-tissue peak).
 sigma_mm = 6.0
 levels = [1, 2, 4, 8, 16]
 nbins = 32
@@ -46,6 +49,9 @@ normalize = false
 # Three labels: 0 external air, 1 internal air, 2 tissue (bone included).
 # Output is <output>/mask/mask.nii.gz.
 # Omit t_air to keep the histogram elbow, as a fraction of the soft-tissue peak.
+# Solid pieces smaller than this fraction of the largest are external air.
+# A second body part, such as an arm beside the torso, is kept.
+min_component_fraction = 0.01
 min_internal_mm3 = 2.0
 save_volume = false
 

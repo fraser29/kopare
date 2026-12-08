@@ -74,7 +74,9 @@ def main(argv: list[str] | None = None) -> int:
     updates = ", ".join(f"L{level}:{count}" for level, count in result.levels_updated)
     scale = "normalized to 1" if args.normalize else f"peak {result.soft_tissue_peak:.2f}"
     print(
-        f"soft tissue {scale}; bias updates [{updates}]; wrote {args.output_dir}",
+        f"soft tissue {scale}; tissue fraction {result.tissue_fraction:.2f}; "
+        f"nmin {result.nmin_used}; smooth {result.sigma_mm_used:.2f} mm; "
+        f"bias updates [{updates}]; wrote {args.output_dir}",
         file=sys.stdout,
     )
     return 0

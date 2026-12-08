@@ -37,6 +37,7 @@ class ParametersTest(unittest.TestCase):
         self.assertEqual(loaded["stages"], {"bias": True, "mask": True, "sct": True})
         self.assertEqual(loaded["zte_bias"]["levels"], [1, 2, 4, 8, 16])
         self.assertEqual(loaded["zte_bias"]["sigma_mm"], 6.0)
+        self.assertEqual(loaded["ztemask"]["min_component_fraction"], 0.01)
         self.assertEqual(loaded["ztemask"]["min_internal_mm3"], 2.0)
         self.assertEqual(loaded["zte_sct"]["external_mm"], 8.0)
         self.assertEqual(loaded["zte_sct"]["smooth_mm"], 0.35)

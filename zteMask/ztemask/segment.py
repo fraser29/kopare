@@ -1,10 +1,11 @@
 """Split a bias-corrected ZTE volume into three labels.
 
 Intensity separates air from tissue. Bone is grouped with tissue. Air on the
-two sides of the body surface is the same intensity, so internal air
-(sinuses, airway, ear canal) is the air that remains inside the head after
-tunnels are closed in cross-section. A dataset with no enclosed air simply
-gets an empty internal class.
+two sides of a body surface is the same intensity, so internal air is the air
+that remains inside tissue after tunnels are closed in cross-section. A field
+of view may contain more than one body part, and each part that is not a small
+fragment is kept. A dataset with no enclosed air simply gets an empty internal
+class.
 """
 
 from __future__ import annotations
@@ -55,6 +56,7 @@ def segment_volume(
     thresholds: ThresholdResult | None = None,
     *,
     air_fraction: float | None = None,
+    min_component_fraction: float = 0.01,
     min_internal_mm3: float = 2.0,
     internal_air_present_ml: float = 0.05,
 ) -> SegmentationResult:
@@ -68,6 +70,11 @@ def segment_volume(
         Optional override of the histogram threshold, as a fraction of the
         soft-tissue peak. ``I < air`` is air. Everything brighter, including
         bone, is tissue.
+    min_component_fraction:
+        A solid component smaller than this fraction of the largest one is
+        labelled external air. The largest is always kept, and so is every
+        other component of comparable size. 0.01 drops specks and keeps a
+        second body part.
     min_internal_mm3:
         Internal-air components smaller than this are relabelled tissue.
     internal_air_present_ml:
@@ -90,12 +97,19 @@ def segment_volume(
 
     normalized = data / np.float32(thresholds.soft_tissue_peak)
     solid = normalized >= np.float32(air_fraction)
-    body = _largest_component(solid)
+    body, n_kept, n_dropped = _keep_large_components(solid, min_component_fraction)
+    if n_dropped:
+        kept_word = "component" if n_kept == 1 else "components"
+        dropped_word = "one" if n_dropped == 1 else "ones"
+        notes.append(
+            f"Kept {n_kept} tissue {kept_word} and labelled {n_dropped} smaller "
+            f"{dropped_word} external air (under {min_component_fraction:.1%} of the largest)."
+        )
     body = _fill_cross_sectional_holes(body)
     notes.append(
         "Internal air is air below the air/tissue threshold that sits inside "
-        "the head after cross-sectional hole filling. Air connected to the "
-        "outside of the body is external. Bone is labelled tissue."
+        "tissue after cross-sectional hole filling. Air connected to the "
+        "outside is external. Bone is labelled tissue."
     )
 
     inside_air = body & (normalized < np.float32(air_fraction))
@@ -142,14 +156,27 @@ def segment_volume(
     )
 
 
-def _largest_component(solid: np.ndarray) -> np.ndarray:
+def _keep_large_components(solid: np.ndarray, min_fraction: float) -> tuple[np.ndarray, int, int]:
+    """Keep every solid component that is not small next to the largest.
+
+    The cut is a fraction of the largest component, not a single-component
+    rule, so a second body part in the same field of view is kept. Fragments
+    below that fraction are left as external air.
+    """
+    if not 0 < min_fraction <= 1:
+        raise ValueError(
+            f"min_component_fraction must lie between 0 and 1, got {min_fraction}"
+        )
     structure = generate_binary_structure(3, 3)
     labels, n = label(solid, structure=structure)
     if n == 0:
         raise ValueError("No voxels are above the air threshold")
     counts = np.bincount(labels.ravel())
     counts[0] = 0
-    return labels == int(np.argmax(counts))
+    largest = int(counts.max())
+    keep_ids = np.flatnonzero(counts >= largest * float(min_fraction))
+    kept = np.isin(labels, keep_ids)
+    return kept, int(keep_ids.size), int(n - keep_ids.size)
 
 
 def _fill_cross_sectional_holes(body: np.ndarray) -> np.ndarray:

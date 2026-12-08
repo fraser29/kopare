@@ -53,9 +53,9 @@ stretches the dark end of the scale: soft tissue sits at `u ≈ 0`, and air sits
 
 Air below the threshold is split geometrically:
 
-1. Keep the largest connected component of voxels at or above the air threshold. That is the head.
+1. Keep every connected component of voxels at or above the air threshold that is at least 1% of the largest component. A head stays one piece. An arm beside the torso is kept as well. Smaller fragments are labelled external air.
 2. Fill holes on every 2D cross-section, along each array axis, for two passes. A pharynx that leaves through the bottom of the field of view is still a hole on an axial section, so it is closed. A wide concavity such as the space under the chin is not a hole on any section and stays outside.
-3. Air inside the closed head is internal. Air outside it is external.
+3. Air inside the closed tissue is internal. Air outside it is external.
 4. Internal-air components smaller than 2 mm³ (noise and single dark voxels) are relabelled tissue.
 
 If the closed head contains no air, label 1 is unused. The JSON sidecar sets `internal_air_present` to false when the internal-air volume is below 0.05 ml. Both example series contain internal air (airway and sinuses).
@@ -145,7 +145,7 @@ The tests build a numeric head: a soft-tissue ellipsoid, a darker shell where bo
 - Very dense cortex and enamel sit close to the air threshold. Some of the darkest dental voxels can be labelled internal air rather than tissue.
 - An airway that is open on every cross-section, such as a widely open mouth, stays connected to external air and is labelled external.
 - Hole filling seals tunnels that are enclosed on a 2D section. A narrow-mouthed skin fold can be sealed the same way and a few millilitres of outside air can be called internal. On these series, internal air within 2 mm of the outer surface is a few millilitres, and the rest is airway and sinus.
-- Voxels outside the largest connected body are labelled external air, including a disconnected bright artifact.
+- Solid fragments smaller than 1% of the largest component are labelled external air. A second body part of similar size is kept.
 - The volume needs a clear soft-tissue peak. These inputs are already bias-corrected. A raw ZTE with a strong bias field will move the peak and the valley.
 - This is a research segmentation, not a diagnostic device.
 

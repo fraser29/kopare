@@ -76,6 +76,24 @@ class SegmentationTests(unittest.TestCase):
         self.assertLess(result.volumes_ml["air_internal"], 0.05)
         self.assertEqual(int((result.mask == LABEL_INTERNAL_AIR).sum()), 0)
 
+    def test_second_body_part_is_kept_and_a_speck_is_not(self):
+        vol, *_ = _phantom(with_cavity=True, with_notch=False)
+        # A second soft-tissue object, clear of the head, plus a two-voxel speck.
+        second = np.zeros(vol.shape, dtype=bool)
+        second[0:20, 0:20, 0:20] = True
+        speck = np.zeros(vol.shape, dtype=bool)
+        speck[75, 90, 90] = True
+        speck[75, 90, 91] = True
+        rng = np.random.default_rng(2)
+        vol = vol.copy()
+        vol[second] = rng.normal(100.0, 3.0, size=int(second.sum())).astype(np.float32)
+        vol[speck] = 100.0
+        result = segment_volume(vol, spacing=(1.0, 1.0, 1.0))
+        self.assertTrue(np.all(result.mask[second] == LABEL_TISSUE))
+        self.assertTrue(np.all(result.mask[speck] == LABEL_EXTERNAL_AIR))
+        self.assertEqual(result.mask[40, 20, 48], LABEL_TISSUE)
+        self.assertTrue(any("smaller" in note for note in result.notes))
+
     def test_threshold_override(self):
         vol, *_ = _phantom(with_cavity=True)
         thresholds = estimate_thresholds(vol)

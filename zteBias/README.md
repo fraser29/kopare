@@ -10,9 +10,11 @@ The method follows Wiesinger et al., *Magnetic Resonance in Medicine* 2016;75:10
 
 1. Histogram each region on an inverse-log axis, `tmp = -log(intensity)`. Bins are uniform in `-log`, so they are wider at bright intensities. The soft-tissue mode then dominates the histogram. On a linear histogram the air spike is the tallest bin, and the bias-broadened soft-tissue peak is not.
 2. The winning bin is the local soft-tissue intensity. That intensity is the bias scale for the region.
-3. Start with one region covering the whole volume, then repeat on a 2×2×2, 4×4×4, 8×8×8, and 16×16×16 grid. A block is updated only when its soft-tissue bin has enough counts and the peak lies within a factor of 2.5 of the global peak. Air and noise blocks keep the coarser estimate.
-4. Gaussian-smooth the piecewise field (default 6 mm) to remove the block edges.
-5. Divide the original image by the smoothed field. Soft tissue is restored to the global soft-tissue peak. Bone and air stay dark because the field is smooth and multiplicative.
+3. The global reference is the mode of the bright lobe: the histogram above 0.4 of the 99.8th percentile. On a head series the inverse-log mode and this lobe agree. On a body series a background integer (often 1) can outvote soft tissue, and the lobe mode is the one that stays on soft tissue.
+4. Start with one region covering the whole volume, then repeat on a 2×2×2, 4×4×4, 8×8×8, and 16×16×16 grid. A block is updated only when its soft-tissue bin has enough counts and the peak lies within a factor of 2.5 of the global reference. Air and noise blocks keep the coarser estimate.
+5. Those settings are the reference for a volume that is about half tissue, such as a head. The tissue fraction is the share of voxels at or above half the soft-tissue peak. When the fraction is lower, the finest grid is doubled for each factor of two below one half, the count floor is multiplied by that ratio, and the smooth is multiplied by its square root. A knee in a large field of view therefore uses a 32³ grid and a tighter smooth. A head does not.
+6. Gaussian-smooth the piecewise field (default 6 mm at the reference fraction) to remove the block edges.
+7. Divide the original image by the smoothed field. Soft tissue is restored to the global soft-tissue peak. Bone and air stay dark because the field is smooth and multiplicative.
 
 ## Example data
 
