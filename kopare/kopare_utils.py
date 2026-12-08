@@ -1,59 +1,274 @@
 from ngawari import vtkfilters
 import vtk
 import numpy as np
-from scipy.ndimage import gaussian_filter
+from scipy.ndimage import binary_propagation, distance_transform_edt, gaussian_filter, zoom
 import logging
-from skimage.filters import threshold_otsu, rank
+from skimage.filters import threshold_otsu
 from skimage.measure import label
 from skimage import img_as_float
-from skimage.morphology import binary_erosion, ball, binary_dilation
+from skimage.morphology import (
+    ball,
+    binary_closing,
+    binary_dilation,
+    binary_erosion,
+    binary_opening,
+    remove_small_objects,
+)
 from skimage.restoration import denoise_nl_means, estimate_sigma
-from skimage import exposure
 import SimpleITK as sitk
 
 logger = logging.getLogger("kopare")
 
-def mask_external_air(image_array: np.ndarray, 
+# 6-connectivity: face neighbours only, so a diagonal skin gap cannot leak.
+_STRUCT6 = np.zeros((3, 3, 3), dtype=np.uint8)
+_STRUCT6[1, 1, 0] = _STRUCT6[1, 1, 2] = 1
+_STRUCT6[1, 0, 1] = _STRUCT6[1, 2, 1] = 1
+_STRUCT6[0, 1, 1] = _STRUCT6[2, 1, 1] = 1
+_STRUCT6[1, 1, 1] = 1
+
+
+def _resize_mask(mask: np.ndarray, out_shape: tuple[int, int, int]) -> np.ndarray:
+    """Nearest-neighbour resize of a binary mask to an exact shape."""
+    if mask.shape == out_shape:
+        return mask.astype(bool)
+    indexers = []
+    for src, dst in zip(mask.shape, out_shape):
+        idx = (np.arange(dst) * src / dst).astype(int)
+        indexers.append(np.clip(idx, 0, src - 1))
+    return mask[np.ix_(*indexers)].astype(bool)
+
+
+def _estimate_air_and_tissue(image: np.ndarray) -> tuple[float, float]:
+    """Return (air_level, soft_tissue_mode).
+
+    Air is taken from the border face that is most consistently dark. Soft
+    tissue is the mode of the upper half of the histogram, which on ZTE is the
+    bright peak. Bone sits between the two and is not used as a threshold.
+    """
+    hi = image[image >= np.percentile(image, 55)]
+    if hi.size == 0:
+        hi = image.ravel()
+    hist, edges = np.histogram(hi, bins=64)
+    mode = float(0.5 * (edges[int(np.argmax(hist))] + edges[int(np.argmax(hist)) + 1]))
+
+    faces = (
+        image[0], image[-1],
+        image[:, 0, :], image[:, -1, :],
+        image[:, :, 0], image[:, :, -1],
+    )
+    face = min(faces, key=lambda slab: float(np.percentile(slab, 80)))
+    if float(np.percentile(face, 50)) > 0.5 * mode:
+        air = float(np.percentile(image, 1))
+    else:
+        air = float(np.percentile(face, 10))
+    return air, mode
+
+
+def _air_border_seeds(image: np.ndarray, seed_max: float) -> np.ndarray:
+    """Seed flood fill only from borders that are mostly air.
+
+    A cropped face through the head is mostly soft tissue. Seeding the few dark
+    voxels on that face lets the flood enter cortical bone or a sinus that the
+    field of view has cut through.
+    """
+    seeds = np.zeros(image.shape, dtype=bool)
+    seeded = False
+    # Axis-aligned faces, evaluated one at a time so a tissue crop plane is skipped.
+    face_specs = (
+        (0, 0, image[0]),
+        (0, -1, image[-1]),
+        (1, 0, image[:, 0, :]),
+        (1, -1, image[:, -1, :]),
+        (2, 0, image[:, :, 0]),
+        (2, -1, image[:, :, -1]),
+    )
+    for axis, index, face in face_specs:
+        dark_fraction = float(np.mean(face <= seed_max))
+        if dark_fraction < 0.25 and float(np.percentile(face, 40)) > seed_max:
+            continue
+        dark = face <= seed_max
+        if axis == 0:
+            seeds[index] = dark
+        elif axis == 1:
+            seeds[:, index, :] = dark
+        else:
+            seeds[:, :, index] = dark
+        seeded = True
+    if not seeded:
+        dark = image <= seed_max
+        seeds[0] = dark[0]
+        seeds[-1] = dark[-1]
+        seeds[:, 0, :] = dark[:, 0, :]
+        seeds[:, -1, :] = dark[:, -1, :]
+        seeds[:, :, 0] = dark[:, :, 0]
+        seeds[:, :, -1] = dark[:, :, -1]
+    return seeds
+
+
+def mask_external_air(image_array: np.ndarray,
                     n_iterations: int = 5,
                     n_largest_regions: int = 2,
+                    spacing_mm: tuple[float, float, float] | None = None,
+                    tissue_fraction: float = 0.45,
+                    closing_mm: float = 5.0,
+                    boundary_band_mm: float = 1.5,
+                    rim_mm: float = 1.2,
+                    rim_fraction: float = 0.78,
+                    iso_mm: float = 1.0,
                     ) -> np.ndarray :
     """
-    Mask external air in a 3D volume data.
+    Mask external air in a ZTE volume.
+
+    Soft tissue is bright and cortical bone is dark, so a low threshold alone
+    follows bone and airways. The mask is instead the region reachable from
+    air on the image border, blocked by a soft-tissue barrier. Narrow openings
+    (nostrils, lips, ear canal) are closed on a coarse grid so the flood stays
+    outside the head. Bone inside that barrier is never labelled air.
+
+    A thin shell of partial-volume skin, brighter than the air threshold but
+    still darker than soft tissue, is included so the air-tissue boundary does
+    not invert into a bright rim. That shell is intensity-gated above the air
+    threshold, so dark bone is not added.
+
+    n_iterations and n_largest_regions are accepted for compatibility with
+    earlier callers and are not used.
 
     Args:
-        image_array: vtkImageData object containing the volume data.
-        n_iterations: number of iterations for the shrink wrap algorithm. Default is 5.
-        n_largest_regions: number of largest connected regions to keep. Default is 2.
+        image_array: 3D ZTE volume. Air and bone are dark, soft tissue is bright.
+        spacing_mm: voxel spacing along each array axis, in millimetres.
+        tissue_fraction: where to place the soft-tissue barrier between the air
+            level and the soft-tissue mode. Higher values include more of the
+            partial-volume ramp and risk crossing thin skin.
+        closing_mm: morphological closing radius used to seal airway openings.
+        boundary_band_mm: how far inside the sealed surface the full-resolution
+            air threshold may still claim voxels.
+        rim_mm: thickness of the extra partial-volume shell, in millimetres.
+        rim_fraction: upper intensity of that shell, as a fraction of the way
+            from air to the soft-tissue mode. Must be greater than tissue_fraction.
+        iso_mm: resolution of the coarse grid used for the tissue closing.
+
     Returns:
-        mask: numpy array containing the mask.
+        int16 mask, 1 where the voxel is external air.
     """
-    if n_iterations > 5:
-        n_iterations = 5
-        logger.warning(f"Set n_iterations to {n_iterations} (to avoid memory issues)")
-    airThreshold = _get_air_threshold_from_slices(image_array)
-    logger.debug(f"Air threshold is {airThreshold}")
+    del n_iterations, n_largest_regions  # legacy arguments
+    image = np.asarray(image_array, dtype=np.float32)
+    if image.ndim != 3:
+        raise ValueError("mask_external_air expects a 3D array")
+    if spacing_mm is None:
+        spacing = np.ones(3, dtype=np.float64)
+    else:
+        spacing = np.asarray(spacing_mm, dtype=np.float64)
+        if spacing.shape != (3,) or np.any(spacing <= 0):
+            raise ValueError(f"spacing_mm must be three positive values, got {spacing_mm}")
 
-    # face_contour = _build_air_contour(imageData, airThreshold, n_shrink_wrap_iterations)
-    # imageData_mask = vtkfilters.duplicateImageData(imageData)
-    # vtkfilters.filterMaskImageBySurface(imageData_mask, face_contour, fill_value=1, arrayName="LabelMap")
-    mask = image_array < airThreshold
+    air_level, tissue_mode = _estimate_air_and_tissue(image)
+    if tissue_mode <= air_level:
+        logger.warning("Soft-tissue peak is not above the air level; external air mask is empty")
+        return np.zeros(image.shape, dtype=np.int16)
+    tissue_fraction = float(np.clip(tissue_fraction, 0.2, 0.8))
+    thr = air_level + tissue_fraction * (tissue_mode - air_level)
+    seed_max = air_level + min(0.12, tissue_fraction * 0.5) * (tissue_mode - air_level)
+    logger.info(
+        "External air mask: air=%.2f tissue_mode=%.2f threshold=%.2f seed<=%.2f closing=%.1fmm",
+        air_level, tissue_mode, thr, seed_max, closing_mm,
+    )
+
+    zoom_factors = spacing / float(iso_mm)
+    small = zoom(image, zoom_factors, order=1)
+    tissue = small > thr
+    min_object = max(20, int(round(30.0 / (iso_mm ** 3))))
+    tissue = remove_small_objects(tissue, min_size=min_object)
+    close_radius = max(1, int(round(closing_mm / iso_mm)))
+    tissue = binary_closing(tissue, ball(close_radius))
+    barrier = _resize_mask(tissue, image.shape)
+
+    seeds = _air_border_seeds(image, seed_max)
+    if not np.any(seeds):
+        logger.warning("No air seeds found on the image border; external air mask is empty")
+        return np.zeros(image.shape, dtype=np.int16)
+
+    ext_safe = binary_propagation(seeds & ~barrier, structure=_STRUCT6, mask=~barrier)
+    below = image <= thr
+    ext_leaky = binary_propagation(seeds & below, structure=_STRUCT6, mask=below)
+    if boundary_band_mm > 0 and np.any(~ext_safe):
+        dist_into_body = distance_transform_edt(~ext_safe, sampling=spacing)
+        air = ext_leaky & (ext_safe | (dist_into_body <= boundary_band_mm))
+    else:
+        air = ext_safe
+
+    # Partial-volume skin sits just above the air threshold and inverts to a
+    # bright rim. Include it only when it is brighter than air (so this is not
+    # cortical bone) and within a thin shell of the mask.
+    rim_fraction = max(float(rim_fraction), tissue_fraction + 0.05)
+    if rim_mm > 0 and np.any(air) and np.any(~air):
+        rim_thr = air_level + rim_fraction * (tissue_mode - air_level)
+        dist_from_air = distance_transform_edt(~air, sampling=spacing)
+        shell = (~air) & (dist_from_air <= rim_mm) & (image > thr) & (image <= rim_thr)
+        air = air | shell
+
+    logger.info("External air mask covers %.1f%% of the volume", 100.0 * float(np.mean(air)))
+    return air.astype(np.int16)
 
 
-    for _ in range(n_iterations):
-        mask = binary_erosion(mask)#, ball(1))
-    for _ in range(n_iterations):
-        mask = binary_dilation(mask)#, ball(1))
-    mask = keep_components_touching_side_faces(mask)
+def mask_internal_air(image_array: np.ndarray,
+                      external_air_mask: np.ndarray,
+                      spacing_mm: tuple[float, float, float] | None = None,
+                      opening_mm: float = 2.0,
+                      min_volume_mm3: float = 40.0,
+                      iso_mm: float = 1.0,
+                      ) -> np.ndarray:
+    """
+    Mask thick internal air (sinuses, oral and pharyngeal airway).
 
-    # Keep only the N largest connected regions
-    labelled = label(mask, connectivity=1)
-    if labelled.max() > 0:
-        counts = np.bincount(labelled.ravel())
-        counts[0] = 0  # ignore background
-        largest_labels = np.argsort(counts)[::-1][:n_largest_regions]
-        largest_labels = [lbl for lbl in largest_labels if counts[lbl] > 0]
-        mask = np.isin(labelled, largest_labels)
-    return mask.astype(np.int16)
+    The threshold is taken from external air several millimetres away from
+    tissue, so it stays near true air rather than the partial-volume ramp.
+    An opening then drops thin dark structures, which is where cortical bone
+    lives. Thick bone and teeth are protected by that low threshold: if they
+    are brighter than the air core they are not candidates.
+
+    Returns an int16 mask, 1 on internal air. External air is not included.
+    """
+    image = np.asarray(image_array, dtype=np.float32)
+    external = np.asarray(external_air_mask) > 0
+    if image.shape != external.shape:
+        raise ValueError("image and external air mask shapes differ")
+    if not np.any(external):
+        return np.zeros(image.shape, dtype=np.int16)
+    if spacing_mm is None:
+        spacing = np.ones(3, dtype=np.float64)
+    else:
+        spacing = np.asarray(spacing_mm, dtype=np.float64)
+
+    air_level, tissue_mode = _estimate_air_and_tissue(image)
+    dist_out = distance_transform_edt(external, sampling=spacing)
+    core = dist_out >= 3.0
+    if int(np.count_nonzero(core)) < 1000:
+        core = external
+    air_hi = float(np.percentile(image[core], 99.5))
+    # Stay close to measured external air. The cap keeps a noisy air estimate
+    # from climbing into cortical bone, which on ZTE is the next darker tissue.
+    cap = air_level + 0.12 * (tissue_mode - air_level)
+    cut = min(air_hi + 0.03 * (tissue_mode - air_hi), cap)
+    logger.info(
+        "Internal air mask: core air p99.5=%.2f cut=%.2f (cap %.2f) opening=%.1fmm",
+        air_hi, cut, cap, opening_mm,
+    )
+
+    candidate = (~external) & (image <= cut)
+    if not np.any(candidate):
+        return np.zeros(image.shape, dtype=np.int16)
+
+    zoom_factors = spacing / float(iso_mm)
+    small_shape = tuple(max(1, int(round(n * z))) for n, z in zip(image.shape, zoom_factors))
+    small = _resize_mask(candidate, small_shape)
+    open_radius = max(1, int(round(opening_mm / iso_mm)))
+    small = binary_opening(small, ball(open_radius))
+    min_voxels = max(10, int(round(min_volume_mm3 / (iso_mm ** 3))))
+    small = remove_small_objects(small, min_size=min_voxels)
+    internal = _resize_mask(small, image.shape)
+    internal = internal & candidate
+    logger.info("Internal air mask covers %.1f%% of the volume", 100.0 * float(np.mean(internal)))
+    return internal.astype(np.int16)
 
 
 def _build_air_contour(imageData: vtk.vtkImageData, airThreshold: float, n_shrink_wrap_iterations: int) -> vtk.vtkPolyData:
@@ -267,10 +482,36 @@ def _get_edge_mask(mask_array, nErode_iter):
 
 
 def smooth_at_mask_edge(AImage, Amask, n_iterations):
-    edge_bw = _get_edge_mask(mask_array=Amask, nErode_iter=n_iterations)
-    AImageMax = rank.maximum(AImage, footprint=ball(n_iterations))
-    AImage[edge_bw] = AImageMax[edge_bw]
-    return AImage
+    """Feather the tissue side of an air mask down toward zero.
+
+    The previous filter wrote the local maximum onto the boundary, which left
+    a bright halo after inversion. This blend uses a blur that already has air
+    set to zero, and only inside a band of tissue next to the mask. Voxels
+    deeper than ``n_iterations`` are unchanged. Air voxels stay zero.
+    """
+    if n_iterations is None or n_iterations <= 0:
+        return AImage
+    air = np.asarray(Amask) > 0.5
+    if not np.any(air) or not np.any(~air):
+        out = np.array(AImage, copy=True)
+        out[air] = 0
+        return out
+
+    original_dtype = np.asarray(AImage).dtype
+    image = np.array(AImage, dtype=np.float32, copy=True)
+    image[air] = 0
+    sigma = max(0.8, float(n_iterations) / 2.0)
+    blurred = gaussian_filter(image, sigma=sigma)
+    dist = distance_transform_edt(~air)
+    band = (~air) & (dist <= n_iterations)
+    # 0 on the air boundary (use the darkened blur), 1 at the inner edge of the band.
+    weight = np.clip(dist / float(n_iterations), 0.0, 1.0).astype(np.float32)
+    image[band] = weight[band] * image[band] + (1.0 - weight[band]) * blurred[band]
+    image[air] = 0
+    if np.issubdtype(original_dtype, np.integer):
+        info = np.iinfo(original_dtype)
+        image = np.clip(np.rint(image), info.min, info.max).astype(original_dtype)
+    return image
 
     
 
@@ -461,11 +702,51 @@ def biasFieldCorrection(imageData: vtk.vtkImageData, arrayName: str, numberFitti
 # =========================================================================================
 # SIGNAL INVERSION
 # =========================================================================================
-def contrastStretch_percentile(array: np.ndarray, pmin: float = 2, pmax: float = 98) -> np.ndarray:
-    # If get a zerodivision error then have a problem and should throw error.
-    A_plus = array[array>0.00001]
-    pLow, pHigh = np.percentile(A_plus, (pmin, pmax))
-    return exposure.rescale_intensity(array, in_range=(pLow, pHigh), out_range=(100, 2.0**13)).astype(np.int16)
+def contrastStretch_percentile(array: np.ndarray,
+                               pmin: float = 5,
+                               pmax: float = 99,
+                               air_mask: np.ndarray | None = None,
+                               tissue_percentile: float = 75,
+                               tissue_out: tuple[float, float] = (700, 2400),
+                               bone_out: float = 8000,
+                               ) -> np.ndarray:
+    """
+    Map an inverted ZTE volume into a CT-like gray scale.
+
+    Soft tissue is a narrow cluster of low inverted values. A single linear
+    stretch from that cluster up to bone crushes tissue into a few gray levels.
+    This mapping gives the soft-tissue percentiles their own output range, then
+    sends the darker tail (bone) up to ``bone_out``.
+
+    Percentiles are computed on non-air voxels when ``air_mask`` is given, so
+    residual air does not set the top of the scale. Air is not zeroed here.
+    """
+    values = np.asarray(array, dtype=np.float64)
+    if air_mask is None:
+        sample = values[values > 1e-5]
+    else:
+        sample = values[np.asarray(air_mask) <= 0]
+    if sample.size < 100:
+        sample = values.ravel()
+    tissue_percentile = float(np.clip(tissue_percentile, pmin + 1, pmax - 0.1))
+    p_tissue_lo, p_tissue_hi, p_bone = np.percentile(
+        sample, (pmin, tissue_percentile, pmax)
+    )
+    if p_bone <= p_tissue_lo:
+        raise ValueError("Contrast stretch percentiles are degenerate")
+
+    tissue_lo, tissue_hi = tissue_out
+    out = np.empty(values.shape, dtype=np.float64)
+    tissue = values <= p_tissue_hi
+    span_t = max(p_tissue_hi - p_tissue_lo, 1e-6)
+    out[tissue] = tissue_lo + np.clip((values[tissue] - p_tissue_lo) / span_t, 0.0, 1.0) * (tissue_hi - tissue_lo)
+    span_b = max(p_bone - p_tissue_hi, 1e-6)
+    out[~tissue] = tissue_hi + np.clip((values[~tissue] - p_tissue_hi) / span_b, 0.0, 1.0) * (bone_out - tissue_hi)
+    logger.info(
+        "Contrast stretch: tissue %.1f–%.1f → %.0f–%.0f, bone percentile → %.0f",
+        p_tissue_lo, p_tissue_hi, tissue_lo, tissue_hi, bone_out,
+    )
+    return np.clip(np.rint(out), -32768, 32767).astype(np.int16)
 
 
 

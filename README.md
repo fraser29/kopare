@@ -29,26 +29,7 @@ kopare -h
 
 ## Parameters file
 
-The parameters file is a JSON file that contains the parameters for the kopare pipeline. It is located in the kopare directory and is called kopare_parameters.json.
-
-Possible parameters:
-
-- "Write_intermediate_files": bool - set true to write out intermediary working files ,
-- "Write_true_orientation_image_data": Useful for registration. Only use for intermediate output files - will not write DICOMS
-- "Scale": Scale the input image data by this factor. Useful for converting from mm to m. [default=1000.0 ]
-- "Median_filter_size": Size of the median filter to apply to the volume data. [default=0]
-- "Output_format": format of the output files. Currently supported formats are: "mha", "vti", "nii", "nii.gz".
-- "BC_Number_of_fitting_levels": Number of fitting levels for the bias field correction. [default=6]
-- "BC_Maximum_number_of_iterations": Maximum number of iterations for the bias field correction. [default=150]
-- "BC_Shrink_factor": Shrink factor for the bias field correction. [default=4]
-- "Denoising_alpha": Alpha parameter for the non-local means denoising. [default=5]
-- "Denoising_patch_size": Patch size for the non-local means denoising. [default=9]
-- "Denoising_patch_distance": Patch distance for the non-local means denoising. [default=5]
-- "Gaussian_smoothing_sigma": Sigma parameter for the Gaussian smoothing. [default=2.5]
-- "Gaussian_smoothing_radius_factor": Radius factor for the Gaussian smoothing. [default=1.5]
-- "EdgeSmoothing_nIterations": Number of iterations for the edge smoothing. [default=7]
-- "n_shrink_wrap_iterations": Number of shrink wrap iterations for external air masking. [default=4], # NOTE: Capped at 5 internally
-- "Sinus_detection_method": Sinus and airway detection method to employ (leave empty for none). [default=""],
+Parameters live in `kopare/kopare_parameters.toml`. The file is TOML so each setting can have a comment: what it does, a sensible range, and the default. Pass another file with `-p`; `.toml` is preferred and `.json` is still accepted.
 
 ## Status
 

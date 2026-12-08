@@ -21,8 +21,12 @@ dependencies = [
     "ngawari>=0.1.21",
     "scikit-image>=0.25.0",
     "SimpleITK>=2.5.3",
-    "PyWavelets>=1.8.0"
+    "PyWavelets>=1.8.0",
+    "tomli>=1.2.0; python_version < '3.11'",
 ]
+
+[tool.setuptools.package-data]
+kopare = ["*.toml"]
 license = { file = "LICENSE" }
 
 [project.scripts]

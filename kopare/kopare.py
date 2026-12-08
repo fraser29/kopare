@@ -22,7 +22,7 @@ from kopare.sinus_detection import segment_sinus_and_airways
 # Constants and helper functions
 # =========================================================================================
 THIS_DIR = Path(__file__).parent
-DEFAULT_PARAMETER_FILE = THIS_DIR / "kopare_parameters.json"
+DEFAULT_PARAMETER_FILE = THIS_DIR / "kopare_parameters.toml"
 DEFAULT_LOGGER_NAME = "kopare" # DO NOT CHANGE
 PERMITTED_OUTPUT_FORMATS = [".mha", ".vti", ".nii", ".nii.gz"]
 PixelData = "PixelData"
@@ -123,32 +123,68 @@ class kopare_main:
         # self._median_filter()
         # self._gaussian_smooth()
 
-        ## THIS IS THE MAIN FUNCTION CALL - BIAS FIELD CORRECTION, MEDIAN FILTERING, AND EXTERNAL AIR MASKING
-        image_mask_external = kopare_utils.mask_external_air(image_array=self.image_array_latest, 
-                                                        n_iterations=self.parameters.get("n_shrink_wrap_iterations", 5))
+        ## EXTERNAL AIR, THEN INTERNAL AIR. Bone must stay out of both masks.
+        spacing_mm = self._spacing_mm()
+        self.logger.info("Voxel spacing (mm, array axis order): %s", tuple(round(s, 4) for s in spacing_mm))
+        image_mask_external = kopare_utils.mask_external_air(
+            image_array=self.image_array_latest,
+            spacing_mm=spacing_mm,
+            tissue_fraction=self.parameters.get("ExternalAir_tissue_fraction", 0.45),
+            closing_mm=self.parameters.get("ExternalAir_closing_mm", 5.0),
+            boundary_band_mm=self.parameters.get("ExternalAir_boundary_band_mm", 1.5),
+            rim_mm=self.parameters.get("ExternalAir_rim_mm", 1.2),
+            rim_fraction=self.parameters.get("ExternalAir_rim_fraction", 0.78),
+        )
         self._write_intermediate_files(f"mask_external_air", image_mask_external)
 
-        ## SINUS / AIRWAYS
+        if self.parameters.get("InternalAir_enabled", True):
+            internal_air_mask = kopare_utils.mask_internal_air(
+                self.image_array_latest,
+                image_mask_external,
+                spacing_mm=spacing_mm,
+                opening_mm=self.parameters.get("InternalAir_opening_mm", 2.0),
+            )
+        else:
+            internal_air_mask = np.zeros(image_mask_external.shape, dtype=np.int16)
+        self._write_intermediate_files(f"mask_internal_air", internal_air_mask)
+
+        ## Optional experimental sinus method. Body mask is the complement of external air.
         sinus_and_airways_mask = self._sinus_and_airways_detection(image_mask_external)
 
+        mask_all = (
+            (image_mask_external > 0.5)
+            | (internal_air_mask > 0.5)
+            | (sinus_and_airways_mask > 0.5)
+        ).astype(np.float32)
+
         ## INVERSION AND MASKING
+        # Percentiles ignore air, then air is set to zero. Including air would
+        # pin the bright end of the scale and leave bone gray.
         self.image_array_latest = kopare_utils.signalLogInverse(self.image_array_latest)
         self._write_intermediate_files(f"imageData_inv")
-        self.image_array_latest = kopare_utils.contrastStretch_percentile(self.image_array_latest)
+        self.image_array_latest = kopare_utils.contrastStretch_percentile(
+            self.image_array_latest,
+            pmin=self.parameters.get("Contrast_pmin", 5),
+            pmax=self.parameters.get("Contrast_pmax", 99),
+            air_mask=mask_all,
+            tissue_percentile=self.parameters.get("Contrast_tissue_percentile", 75),
+            tissue_out=tuple(self.parameters.get("Contrast_tissue_out", [700, 2400])),
+            bone_out=self.parameters.get("Contrast_bone_out", 8000),
+        )
         self._write_intermediate_files(f"imageData_inv_contrast_stretched")
-        self.image_array_latest[image_mask_external>0.5] = 0.0
-        self.image_array_latest[sinus_and_airways_mask>0.5] = 0.0
+        self.image_array_latest[mask_all > 0.5] = 0
         self._write_intermediate_files(f"imageData_inv_masked")
 
-        # Smooth edges at mask boundaries
-        mask_all = image_mask_external + sinus_and_airways_mask
-        mask_all[mask_all>0.5] = 1.0
-        self.image_array_latest = kopare_utils.smooth_at_mask_edge(self.image_array_latest, 
-                                                                 mask_all, 
-                                                                 n_iterations=self.parameters["EdgeSmoothing_nIterations"])
+        # Feather the external boundary only. Internal air often borders bone,
+        # and feathering that border would darken the cortex.
+        self.image_array_latest = kopare_utils.smooth_at_mask_edge(
+            self.image_array_latest,
+            image_mask_external,
+            n_iterations=self.parameters["EdgeSmoothing_nIterations"],
+        )
         self._write_intermediate_files(f"imageData_edge_smoothed")
         self._gaussian_smooth()
-        self.image_array_latest[mask_all>0.5] = 0.0
+        self.image_array_latest[mask_all > 0.5] = 0
         self._write_intermediate_files(f"imageData_edge_smoothed_masked")
 
         ## WRITE PSEUDOCT DICOMS
@@ -228,20 +264,35 @@ class kopare_main:
         else:
             self.logger.warning("Bias field correction not performed as BC_Number_of_fitting_levels is 0")
 
+    def _spacing_mm(self) -> tuple[float, float, float]:
+        """Voxel spacing in millimetres, in array axis order.
+
+        PatientMeta stores spacing in metres as (row, column, slice). The pixel
+        array is (column, row, slice), so the first two axes are swapped.
+        In-plane pixels are square on the scanners this is aimed at, but the
+        swap keeps non-square pixels honest.
+        """
+        row_mm, col_mm, slice_mm = (float(s) * 1000.0 for s in self.patient_meta.Spacing)
+        return (col_mm, row_mm, slice_mm)
+
     def _sinus_and_airways_detection(self, image_mask_external: np.ndarray):        
         start_time = datetime.datetime.now()
         sinus_and_airways_mask = np.zeros(image_mask_external.shape) # Default in case do not run
-        if self.parameters["Sinus_detection_method"] and self.parameters["Sinus_airway_parameters"][self.parameters["Sinus_detection_method"]]:
-            sinus_and_airways_mask = segment_sinus_and_airways(self.image_array_original,
-                                                            image_mask_external, 
-                                                            method=self.parameters["Sinus_detection_method"], 
-                                                            **self.parameters["Sinus_airway_parameters"][self.parameters["Sinus_detection_method"]])
+        method = self.parameters.get("Sinus_detection_method") or ""
+        method_params = self.parameters.get("Sinus_airway_parameters", {}).get(method)
+        if method and method_params:
+            # segment_sinus_and_airways expects 1 inside the body, not on external air.
+            body_mask = np.asarray(image_mask_external) <= 0
+            sinus_and_airways_mask = segment_sinus_and_airways(self.image_array_latest,
+                                                            body_mask, 
+                                                            method=method, 
+                                                            **method_params)
             
             self._write_intermediate_files(f"mask_sinus_and_airways", sinus_and_airways_mask.astype(np.int16))
             delta = datetime.datetime.now() - start_time
             self.logger.info(f"--- Sinus and airways detection performed in {delta.total_seconds()} seconds")
-        else:
-            self.logger.warning(f"Sinus and airways detection not performed. Detection method unknown: {self.parameters['Sinus_detection_method']}")
+        elif method:
+            self.logger.warning("Sinus and airways detection not performed. Detection method unknown: %s", method)
         return sinus_and_airways_mask
 
     def _build_image_data(self, image_array: np.ndarray=None):
@@ -287,13 +338,38 @@ def validate_input_dir(input_dir: Path) -> None:
 
 
 def load_parameters(parameter_file: Path) -> dict[str, Any]:
-    """Load and validate JSON parameters."""
+    """Load a TOML or JSON parameter file.
+
+    TOML is the format to edit: it allows comments. JSON is still accepted so
+    an older parameter file can be passed with ``-p``.
+    """
     if not parameter_file.exists():
         raise FileNotFoundError(f"Parameter file not found: {parameter_file}")
     if not parameter_file.is_file():
         raise IsADirectoryError(f"Parameter path is not a file: {parameter_file}")
 
-    return fIO.parseJsonToDictionary(parameter_file)
+    suffix = parameter_file.suffix.lower()
+    if suffix == ".toml":
+        return _load_toml(parameter_file)
+    if suffix == ".json":
+        return fIO.parseJsonToDictionary(parameter_file)
+    raise ValueError(
+        f"Unsupported parameter file '{parameter_file.name}'. Use .toml (preferred) or .json."
+    )
+
+
+def _load_toml(parameter_file: Path) -> dict[str, Any]:
+    """Read a TOML file into a plain dictionary."""
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # Python < 3.11
+        import tomli as tomllib
+
+    with parameter_file.open("rb") as handle:
+        loaded = tomllib.load(handle)
+    if not isinstance(loaded, dict):
+        raise ValueError(f"Parameter file did not contain a table: {parameter_file}")
+    return loaded
 
 
 def resolve_output_dir(
@@ -347,11 +423,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         prog="kopare",
         description=(
             "Process input DICOM files (in input directory) using "
-            "parameters from a JSON file and write results to an output directory."
+            "parameters from a TOML file and write results to an output directory."
         ),
     )
     parser.add_argument("-i", "--input-dir", type=Path, required=True, help="Directory containing input DICOM files.")
-    parser.add_argument("-p", "--parameter-file", type=Path, default=DEFAULT_PARAMETER_FILE, help=f"Path to JSON parameter file (default: {DEFAULT_PARAMETER_FILE}).")
+    parser.add_argument("-p", "--parameter-file", type=Path, default=DEFAULT_PARAMETER_FILE, help=f"Path to TOML parameter file (default: {DEFAULT_PARAMETER_FILE}). JSON is also accepted.")
     parser.add_argument("-o", "--output-dir", type=Path, default=None, help="Output directory. Defaults to '<input_dir>_output'.")
     parser.add_argument("-v", "--verbose", action="store_true", help="Enable verbose (debug) logging.")
     return parser.parse_args(argv)
