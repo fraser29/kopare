@@ -33,6 +33,9 @@ kopare = ["*.toml"]
 
 [project.scripts]
 kopare = "kopare.kopare:main"
+ztebias = "zte_bias.__main__:main"
+ztemask = "ztemask.cli:main"
+ztesct = "zte_sct.cli:main"
 
 [tool.setuptools]
 packages = ["kopare", "zte_bias", "ztemask", "zte_sct"]

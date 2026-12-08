@@ -14,7 +14,7 @@ from zte_sct.io_dicom import load_dicom_series, load_mask, save_dicom_series, sa
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="zte_sct",
+        prog="ztesct",
         description=(
             "Build a pseudo-CT from a bias-corrected ZTE series and a zteMask "
             "tissue/air mask. The output is still an MR series. Bone is bright, "
