@@ -53,12 +53,17 @@ Production, first release.
 
 ## Roadmap: 
 
-- [x] Bias correction
-- [x] Advanced masking
-    - [x] Denoising - e.g. non-local means (in sci-kit image)
-- [x] Inversion
-- [x] Boundary smoothing
-- [x] Write out DICOMS
+- [ ] Clean up redundancies
+    - [ ] ngawari for IO operations
+    - [ ] spydcmtk for all DICOM operations. 
+    - [ ] improve code sharing (utils)
+    - [ ] improve kopare overall management (output format)
+    - [ ] improve cli param passing (general format, option to list with current)
+
+- [ ] Prefer an improved "wrapping" 
+    - [ ] Descision - single or multiple body part (99% single - ... maybe accept cutting of a foot occasionally - params option - manual choice. )
+    - [ ] rays boundary to inner - choose a "whole_body_part" mask (per ray descision)
+    - [ ] use mask already in bias correction - 
 
 
 

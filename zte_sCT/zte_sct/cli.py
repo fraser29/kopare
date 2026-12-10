@@ -151,7 +151,7 @@ def run(argv: list[str] | None = None) -> int:
         window_center=window_center,
         window_width=window_width,
     )
-    nifti_path = output / "sct.nii.gz"
+    nifti_path = output.parent / "sct.nii.gz"
     save_nifti(nifti_path, _as_int16(result.signal), series.affine, descrip="ZTE pseudo-CT")
     print(f"Wrote {nifti_path}")
 
@@ -182,7 +182,7 @@ def run(argv: list[str] | None = None) -> int:
             "units": "display",
         },
     }
-    json_path = output / "sct.json"
+    json_path = output.parent / "sct.json"
     json_path.write_text(json.dumps(sidecar, indent=2) + "\n")
     print(f"Wrote {json_path}")
 
