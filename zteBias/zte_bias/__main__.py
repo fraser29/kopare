@@ -2,7 +2,7 @@
 
 Example::
 
-    python -m zte_bias data/SE18100_NOT_DIAGNOSTIC_Sag_ZTEbone_DL_DL100 output/SE28100
+    python -m zte_bias /path/to/dicoms /path/to/output
 """
 
 from __future__ import annotations

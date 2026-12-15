@@ -41,7 +41,7 @@ class kopare_main:
                     self,
                     input_directory: Path,
                     output_dir: Path,
-                    parameters: dict[str, Any],
+                    parameters: dict[str, Any] | None = None,
                     quiet: bool = False,
                     verbose: bool = False,
                 ) -> None:
@@ -52,6 +52,8 @@ class kopare_main:
             self.input_directory = Path(input_directory)
         if isinstance(output_dir, str):
             self.output_dir = Path(output_dir)
+        if (parameters is None) or (len(parameters) == 0):
+            parameters = load_parameters(DEFAULT_PARAMETER_FILE)
         self.parameters = parameters
         self.verbose = verbose
         configure_logging()

@@ -10,8 +10,8 @@ The inputs are the series already produced by the sibling projects:
 
 | Role | Location |
 | --- | --- |
-| Bias-corrected ZTE | `zteMask/data/` DICOM series |
-| Tissue / air mask | `zteMask/output/<series>/mask.nii.gz` |
+| Bias-corrected ZTE | path to a bias-corrected DICOM series |
+| Tissue / air mask | path to `mask.nii.gz` from zteMask |
 
 Mask labels, from zteMask:
 
@@ -77,7 +77,7 @@ Internal air can face cortex (sinus wall, airway, teeth). Its weight is a plain 
 
 ### 5. Write an MR series named pseudo-CT
 
-Each source slice is written as a new slice in the same study. Patient identity, frame of reference, image position, orientation, and pixel spacing are copied. The series and SOP instance UIDs are new. The default series number is the source number plus 10000 (38100 becomes 48100). The series description is `ZTE pseudo-CT (<source>)`.
+Each source slice is written as a new slice in the same study. Patient identity, frame of reference, image position, orientation, and pixel spacing are copied. The series and SOP instance UIDs are new. The default series number is the source number plus 10000 (for example 100 becomes 10100). The series description is `ZTE pseudo-CT (<source>)`.
 
 Modality stays MR. The SOP class stays MR Image Storage. Pixels are signed 16-bit display units with slope 1 and intercept 0. There is no Hounsfield rescale. The window covers 0 to 1500 (centre 675, width 1500) so tissue and bone are both on screen.
 
@@ -95,20 +95,12 @@ Dependencies are `numpy`, `scipy`, `spydcmtk`, `ngawari`, and `matplotlib` (plot
 
 ## Run
 
-Both example series:
-
 ```bash
 python -m zte_sct \
-  ../zteMask/data/SE38100_bias_corrected \
-  ../zteMask/output/SE38100/mask.nii.gz \
-  -o output/SE38100 \
-  --plots output/SE38100/plots
-
-python -m zte_sct \
-  ../zteMask/data/Data2_1874_20250814/SE23100_ZTE_bias_corrected_hist_inv-log \
-  ../zteMask/output/SE23100/mask.nii.gz \
-  -o output/SE23100 \
-  --plots output/SE23100/plots
+  /path/to/dicoms \
+  /path/to/mask.nii.gz \
+  -o /path/to/output \
+  --plots /path/to/output/plots
 ```
 
 `--plots` is optional. The mask has to be the NIfTI written for that series: the command checks that the shape and the affine match the DICOM grid, and stops if they do not.
@@ -117,9 +109,9 @@ A wider skin ramp:
 
 ```bash
 python -m zte_sct \
-  ../zteMask/data/SE38100_bias_corrected \
-  ../zteMask/output/SE38100/mask.nii.gz \
-  -o output/SE38100_wide \
+  /path/to/dicoms \
+  /path/to/mask.nii.gz \
+  -o /path/to/output \
   --external-mm 10
 ```
 
@@ -140,8 +132,8 @@ python -m zte_sct \
 ## Outputs
 
 ```
-output/SE38100/
-  IM-48100-00001.dcm ...     MR slices, one per source slice
+/path/to/output/
+  IM-00001.dcm ...           MR slices, one per source slice
   sct.nii.gz                 the same display volume, RAS affine
   sct.json                   levels, parameters, and the boundary check
   plots/                     only with --plots
@@ -158,36 +150,6 @@ Written only with `--plots`:
 - `orthogonal.png` — three sections through the largest tissue cross-section. The top row is the bias-corrected ZTE. The bottom row is the pseudo-CT, windowed from 0 to the bone display value.
 - `boundary.png` — the combined weight on the slice axis, and median and 99th-percentile signal against distance to external air and to internal air. The bone display value is drawn on the curves.
 
-## Results on the example series
-
-Default run: external ramp 8 mm (squared), internal ramp 2 mm, bone display value 1000, cap 1500. Both series stayed MR (SOP class MR Image Storage, slope 1, intercept 0, no rescale type). SE38100 is series 48100 (240 slices). SE23100 is series 33100 (250 slices).
-
-| | SE38100 | SE23100 |
-| --- | ---: | ---: |
-| Soft-tissue peak (ZTE) | 43 | 6277 |
-| Bone level (ZTE, 2nd percentile) | 25 (0.58 of peak) | 3981 (0.63 of peak) |
-| Deep soft tissue, median / p10 / p90 | 205 / 106 / 275 | 227 / 139 / 316 |
-| Deep bone, median | 1187 | 1264 |
-| External rim (≤ 4 mm), median / p99 / max | 8 / 247 / 375 | 13 / 288 / 373 |
-| Internal rim (≤ 2 mm), median / p99 / max | 261 / 1384 / 1435 | 234 / 1390 / 1431 |
-| Labelled air, median / max | 0 / 0 | 0 / 0 |
-
-Deep tissue still spans about 100 to 300, so the inverse log keeps contrast around the soft-tissue peak. Interior bone sits near 1200, about four to six times the soft-tissue median. The outer 4 mm of the skin ramp stays under half the bone display value (the 99th percentile is 247 and 288). The boundary check passed on both series.
-
-Signal against distance inside the tissue mask (median / 99th percentile):
-
-| Distance | SE38100 external | SE38100 internal | SE23100 external | SE23100 internal |
-| --- | ---: | ---: | ---: | ---: |
-| 0–0.5 mm | 0 / 0 | 98 / 234 | 0 / 0 | 98 / 187 |
-| 0.5–1 mm | 0.5 / 3 | 314 / 740 | 0.5 / 3 | 282 / 737 |
-| 1–2 mm | 6 / 34 | 515 / 1400 | 7 / 34 | 629 / 1403 |
-| 2–3 mm | 27 / 138 | 311 / 1498 | 39 / 142 | 365 / 1498 |
-| 3–4 mm | 58 / 318 | 227 / 1500 | 82 / 343 | 252 / 1500 |
-| 4–6 mm | 123 / 759 | 194 / 1500 | 147 / 732 | 212 / 1500 |
-| 6–8 mm | 179 / 1166 | 182 / 1500 | 189 / 1058 | 212 / 1500 |
-| 8–12 mm | 203 / 1395 | 204 / 1421 | 214 / 1086 | 229 / 1500 |
-
-On the sections, the skin edge is black and the calvarium is still a bright inner table. Sinus and airway walls stay bright because the internal ramp is only 2 mm. The weight image shows an 8 mm dark band under the skin and a thin band around the sinuses.
 
 ## Tests
 

@@ -16,16 +16,9 @@ The method follows Wiesinger et al., *Magnetic Resonance in Medicine* 2016;75:10
 6. Gaussian-smooth the piecewise field (default 6 mm at the reference fraction) to remove the block edges.
 7. Divide the original image by the smoothed field. Soft tissue is restored to the global soft-tissue peak. Bone and air stay dark because the field is smooth and multiplicative.
 
-## Example data
+## Example
 
-`data/` contains one sagittal ZTE jaw study:
-
-| Series | Directory | Role |
-| --- | --- | --- |
-| 18100 | `data/SE18100_NOT_DIAGNOSTIC_Sag_ZTEbone_DL_DL100` | Uncorrected magnitude |
-| 28100 | `data/SE28100_NOT_DIAGNOSTIC_Sag_ZTEbone_DL_DL100` | Bias-corrected reference |
-
-Both are 240 single-frame DICOM slices, 512×512, pixel size 0.3125 mm, slice spacing 0.5 mm.
+Pass a directory of ZTE DICOM slices (path to DICOMs). A head series is often a few hundred single-frame slices, for example 240 slices at 512×512, pixel size 0.3125 mm, slice spacing 0.5 mm.
 
 ## Install
 
@@ -42,13 +35,13 @@ Dependencies are NumPy, SciPy, spydcmtk, and ngawari. DICOM series are read and 
 
 ```bash
 .venv/bin/python -m zte_bias \
-  data/SE18100_NOT_DIAGNOSTIC_Sag_ZTEbone_DL_DL100 \
-  output/SE38100_bias_corrected
+  /path/to/dicoms \
+  /path/to/output
 ```
 
-The output directory must differ from the input directory. Slices are stacked along the slice normal, corrected as one volume, and written as a new series under the same study. The default series number is the input series number plus 10000 (18100 becomes 28100). Pass `--series-number` to choose another. Geometry, slice spacing, and the frame of reference are copied from the source. Pixels are 16-bit integers in the original intensity units.
+The output directory must differ from the input directory. Slices are stacked along the slice normal, corrected as one volume, and written as a new series under the same study. The default series number is the input series number plus 10000 (for example 100 becomes 10100). Pass `--series-number` to choose another. Geometry, slice spacing, and the frame of reference are copied from the source. Pixels are 16-bit integers in the original intensity units.
 
-On series 18100 the soft-tissue peak is 43. Compared with series 28100, soft-tissue spread falls from about 6.1 to about 4.1 gray levels (the reference is about 3.8), and the modes differ by one gray level (43 vs 42).
+On one uncorrected head series the soft-tissue peak was 43. After correction, soft-tissue spread fell from about 6.1 to about 4.1 gray levels (a separate reference correction was about 3.8), and the modes differed by one gray level (43 vs 42).
 
 ### Options
 

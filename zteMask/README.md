@@ -8,14 +8,8 @@ Segment a bias-corrected zero-echo-time (ZTE) MRI volume into three classes and 
 | 1 | air internal | Air enclosed in the head (sinuses, airway, ear canal). Empty when the volume has none |
 | 2 | tissue | Soft tissue, marrow, cartilage, and bone |
 
-The two example series live under `data/`. Both are oblique sagittal ZTE acquisitions of the temporomandibular joint, already bias-corrected. The DICOM `ImageComments` on each series read: histogram-based inverse-log ZTE bias correction (Wiesinger et al., MRM 2016).
-
-| Series | Directory | Slices | Voxel size | Stored soft-tissue peak |
-| --- | --- | --- | --- | --- |
-| 38100 | `data/SE38100_bias_corrected` | 240 × 512 × 512 | 0.50 × 0.3125 × 0.3125 mm | 43 |
-| 23100 | `data/Data2_1874_20250814/SE23100_ZTE_bias_corrected_hist_inv-log` | 250 × 512 × 512 | 0.50 × 0.3125 × 0.3125 mm | 6268 |
-
-The two series are on very different intensity scales. Thresholds are found from each volume's own histogram, as a fraction of its soft-tissue peak, so the same code runs on both.
+Run it on a bias-corrected ZTE DICOM series (path to DICOMs). The DICOM `ImageComments` on each series read: histogram-based inverse-log ZTE bias correction (Wiesinger et al., MRM 2016).
+Thresholds are found from each volume's own histogram, as a fraction of its soft-tissue peak.
 
 ## How the classes are separated
 
@@ -76,16 +70,12 @@ Dependencies are `numpy`, `scipy`, `spydcmtk`, `ngawari`, and `matplotlib` (plot
 
 ## Run
 
-Masks for both example series, with histogram and overlay figures:
+Mask a bias-corrected series, with histogram and overlay figures:
 
 ```bash
-python -m ztemask data/SE38100_bias_corrected \
-    -o output/SE38100/mask.nii.gz \
-    --plots output/SE38100/plots
-
-python -m ztemask data/Data2_1874_20250814/SE23100_ZTE_bias_corrected_hist_inv-log \
-    -o output/SE23100/mask.nii.gz \
-    --plots output/SE23100/plots
+python -m ztemask /path/to/dicoms \
+    -o /path/to/output/mask.nii.gz \
+    --plots /path/to/output/plots
 ```
 
 `--plots` is optional. Omit it and no figures are written. A NIfTI file can be passed instead of a DICOM directory. `--save-volume` also writes the input intensities as `volume.nii.gz` beside the mask, in the same geometry, which is useful for overlay.
@@ -93,8 +83,8 @@ python -m ztemask data/Data2_1874_20250814/SE23100_ZTE_bias_corrected_hist_inv-l
 Override a threshold (fractions of the soft-tissue peak) when the histogram corner is not the boundary you want:
 
 ```bash
-python -m ztemask data/SE38100_bias_corrected \
-    -o output/SE38100_custom/mask.nii.gz \
+python -m ztemask /path/to/dicoms \
+    -o /path/to/output/mask.nii.gz \
     --t-air 0.08
 ```
 
@@ -161,7 +151,6 @@ ztemask/          package
   plots.py        optional figures
   cli.py          command line
 tests/test_segment.py
-data/             example DICOM series
 ```
 
 ## Reference
