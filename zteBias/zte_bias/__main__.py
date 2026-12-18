@@ -11,6 +11,8 @@ import argparse
 import sys
 
 from .dicom_io import correct_series
+from ftksci.ftkimage import BiasFieldCorrection, image_to_DICOMS
+import spydcmtk
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -60,25 +62,34 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     levels = tuple(int(part) for part in args.levels.split(",") if part.strip())
-    result = correct_series(
-        args.input_dir,
-        args.output_dir,
-        series_number=args.series_number,
-        normalize=args.normalize,
-        sigma_mm=args.sigma_mm,
-        levels=levels,
-        nbins=args.nbins,
-        nmin=args.nmin,
-        factor=args.factor,
-    )
-    updates = ", ".join(f"L{level}:{count}" for level, count in result.levels_updated)
-    scale = "normalized to 1" if args.normalize else f"peak {result.soft_tissue_peak:.2f}"
-    print(
-        f"soft tissue {scale}; tissue fraction {result.tissue_fraction:.2f}; "
-        f"nmin {result.nmin_used}; smooth {result.sigma_mm_used:.2f} mm; "
-        f"bias updates [{updates}]; wrote {args.output_dir}",
-        file=sys.stdout,
-    )
+
+    iiBC = BiasFieldCorrection(args.input_dir)
+    patientMeta = spydcmtk.dcmVTKTK.PatientMeta()
+    patientMeta.initFromVTI(iiBC)
+    dcmDir = image_to_DICOMS(iiBC, args.output_dir, args.input_dir, patientMeta)
+    print(50*"-")
+    print(f"Written bias corrected DICOMS using ftksci.ftImage at {dcmDir}")
+    print(50*"-")
+
+    # result = correct_series(
+    #     args.input_dir,
+    #     args.output_dir,
+    #     series_number=args.series_number,
+    #     normalize=args.normalize,
+    #     sigma_mm=args.sigma_mm,
+    #     levels=levels,
+    #     nbins=args.nbins,
+    #     nmin=args.nmin,
+    #     factor=args.factor,
+    # )
+    # updates = ", ".join(f"L{level}:{count}" for level, count in result.levels_updated)
+    # scale = "normalized to 1" if args.normalize else f"peak {result.soft_tissue_peak:.2f}"
+    # print(
+    #     f"soft tissue {scale}; tissue fraction {result.tissue_fraction:.2f}; "
+    #     f"nmin {result.nmin_used}; smooth {result.sigma_mm_used:.2f} mm; "
+    #     f"bias updates [{updates}]; wrote {args.output_dir}",
+    #     file=sys.stdout,
+    # )
     return 0
 
 
